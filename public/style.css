@@ -93,12 +93,16 @@ section { padding: 14px; }
 .chip-btn.st.on { background: var(--blue); color: #fff; }
 
 /* ---------- 历史行程 ---------- */
-.hist-scroll { overflow-x: auto; }
-.hist-table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 10px; overflow: hidden; font-size: 13px; min-width: 560px; }
-.hist-table th { background: #f1f5f9; color: #334; font-weight: 600; text-align: left; padding: 8px 10px; white-space: nowrap; }
-.hist-table td { padding: 8px 10px; border-top: 1px solid #eef1f5; vertical-align: top; }
-.hist-table tr:hover td { background: #f8fafc; }
-.hist-table .his-segs .seg-line { margin-top: 0; }
+.hist-scroll { overflow-x: auto; border-radius: 12px; box-shadow: 0 1px 5px rgba(0,0,0,.06); }
+.hist-table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 12px; overflow: hidden; font-size: 12px; min-width: 560px; }
+.hist-table th { background: #f1f5f9; color: #47536b; font-weight: 600; text-align: left; padding: 9px 10px; white-space: nowrap; letter-spacing: .3px; }
+.hist-table td { padding: 8px 10px; border-top: 1px solid #eef1f5; vertical-align: top; line-height: 1.55; }
+.hist-table tbody tr:nth-child(even) td { background: #fafbfd; }
+.hist-table tbody tr:hover td { background: #eef4ff; }
+.hist-table td:first-child { white-space: nowrap; color: #334; font-variant-numeric: tabular-nums; }
+.hist-table .his-segs .seg-line { margin-top: 0; font-size: 12px; line-height: 1.55; }
+.hist-table .tag { font-size: 11px; padding: 1px 6px; border-radius: 8px; }
+.hist-table .muted.small { font-size: 11px; }
 
 /* ---------- 我的高管 / 申请列表 / 批量重复确认 ---------- */
 .mine-item { display: flex; align-items: center; gap: 8px; padding: 8px 4px; border-bottom: 1px dashed #eee; flex-wrap: wrap; }

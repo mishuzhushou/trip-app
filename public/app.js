@@ -185,10 +185,17 @@ function tripKey(t) {  // 排序键：日期 + 首段出发时间
   const dep = (segs[0] && segs[0].depTime) || t.pickupTime || '';
   return (t.date || '') + ' ' + dep;
 }
+function statusText(t) {
+  if (t.status === 'changed') return '改签';
+  if (t.status === 'cancelled') return '取消';
+  // 日期已过（早于今天，北京时间）且仍为正常状态 → 自动视为"结束"，随日期推进自动生效，无需人工改状态
+  if (t.date && t.date < todayStr()) return '结束';
+  return '正常';
+}
 function statusTag(t) {
-  if (t.status === 'changed') return '<span class="tag tag-orange">改签</span>';
-  if (t.status === 'cancelled') return '<span class="tag tag-gray">取消</span>';
-  return '<span class="tag tag-green">正常</span>';
+  const s = statusText(t);
+  const cls = s === '改签' ? 'tag-orange' : s === '取消' ? 'tag-gray' : s === '结束' ? 'tag-blue' : 'tag-green';
+  return `<span class="tag ${cls}">${s}</span>`;
 }
 function carTags(t) {
   if (!t.needCar) return '<span class="tag tag-gray">不约车</span>';
@@ -1041,7 +1048,7 @@ $('#btn-his-export').onclick = () => {
       '车型': t.carType || '', '上车时间': t.pickupTime || '',
       '上车地点': t.pickupAddr || '', '下车地点': t.dropoffAddr || '',
       '车辆/司机': t.carInfo || '',
-      '行程状态': t.status === 'changed' ? '改签' : t.status === 'cancelled' ? '取消' : '正常'
+      '行程状态': statusText(t)
     };
   });
   const fname = `行程历史_${todayStr()}.xlsx`;
