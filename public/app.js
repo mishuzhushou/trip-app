@@ -198,8 +198,10 @@ function tripKey(t) {  // 排序键：日期 + 首段出发时间
 function statusText(t) {
   if (t.status === 'changed') return '改签';
   if (t.status === 'cancelled') return '取消';
-  // 日期已过（早于今天，北京时间）且仍为正常状态 → 自动视为"结束"，随日期推进自动生效，无需人工改状态
-  if (t.date && t.date < todayStr()) return '结束';
+  // 跨天行程按最晚一段的日期判断是否结束，避免回程当天被误标"结束"
+  const ds = segDatesOf(t).filter(Boolean).sort();
+  const last = ds.length ? ds[ds.length - 1] : t.date;
+  if (last && last < todayStr()) return '结束';
   return '正常';
 }
 function statusTag(t) {
@@ -219,6 +221,38 @@ function segLinesHtml(t) {
     return `<div class="seg-line">${segDateTag(s, t.date)}${no ? `<span class="tag tag-blue">${esc(no)}</span> ` : ''}${esc(segTextOf(s))}${s.seat ? `<span class="muted"> · ${esc(s.seat)}</span>` : ''}</div>`;
   }).join('');
 }
+
+// ===== 跨天行程按日投影（看板用；数据仍是一条完整行程，历史/导出/话术/详情不受影响） =====
+// 行程涉及的所有段日期（去重、保序；旧数据无段日期时回退到行程主日期）
+function segDatesOf(t) {
+  const ds = segsOf(t).map(s => segDateOf(s, t.date)).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d));
+  const uniq = Array.from(new Set(ds));
+  return uniq.length ? uniq : [t.date || ''];
+}
+// 行程在指定日期是否有段：跨天往返会同时属于多个日期
+function tripOnDate(t, date) {
+  return segDatesOf(t).indexOf(date) >= 0;
+}
+// 只渲染指定日期的行程段（看板按天展示时用，避免把别的日期的段混进当天）
+function segLinesOn(t, date) {
+  return segsOf(t).filter(s => segDateOf(s, t.date) === date).map(s => {
+    const no = s.flightNo || s.trainNo || '';
+    return `<div class="seg-line">${no ? `<span class="tag tag-blue">${esc(no)}</span> ` : ''}${esc(segTextOf(s))}${s.seat ? `<span class="muted"> · ${esc(s.seat)}</span>` : ''}</div>`;
+  }).join('');
+}
+// 指定日期的排序键：该日 + 该日首段出发时间（跨天行程在回程日按回程时间排）
+function tripKeyOn(t, date) {
+  const segs = segsOf(t).filter(s => segDateOf(s, t.date) === date);
+  const dep = (segs[0] && segs[0].depTime) || t.pickupTime || '';
+  return (date || '') + ' ' + dep;
+}
+// 跨天提示：当天卡片只列当天段，提示本行程还有别的日期的段，点卡片看完整
+function crossDayHint(t, date) {
+  const others = segDatesOf(t).filter(d => d && d !== date);
+  if (!others.length) return '';
+  return `<div class="muted small" style="margin-top:3px;opacity:.85">跨天行程 · 另有 ${esc(others.map(d => d.slice(5).replace('-', '/')).join('、'))} 的行程段，点卡片查看完整</div>`;
+}
+// ===== 跨天行程按日投影 END =====
 
 $('#btn-refresh').onclick = loadBoard;
 $('#board-date').onchange = loadBoard;
@@ -254,8 +288,8 @@ async function loadBoard() {
     const filtered = list.filter(t => !BOARD.onlyCar || t.needCar);
     BOARD.cache = {};   // 所有可点击区域共用：明日约车卡 / 今明块 / 行程卡
 
-    const todayTrips = list.filter(t => t.date === today && active(t)).sort((a, b) => tripKey(a).localeCompare(tripKey(b)));
-    const tomorrowTrips = list.filter(t => t.date === tomorrow && active(t)).sort((a, b) => tripKey(a).localeCompare(tripKey(b)));
+    const todayTrips = list.filter(t => tripOnDate(t, today) && active(t)).sort((a, b) => tripKeyOn(a, today).localeCompare(tripKeyOn(b, today)));
+    const tomorrowTrips = list.filter(t => tripOnDate(t, tomorrow) && active(t)).sort((a, b) => tripKeyOn(a, tomorrow).localeCompare(tripKeyOn(b, tomorrow)));
     const tomorrowCar = tomorrowTrips.filter(t => t.needCar);
 
     // 1) 明日需约车卡片（条目点击进详情；🔔立即提醒按钮，对齐小程序）
@@ -278,10 +312,10 @@ async function loadBoard() {
     const un = tomorrowTrips.filter(t => t.needCar && !t.carBooked).length;
     let nearSummary = `今天 ${todayTrips.length} 条 · 明天 ${tomorrowTrips.length} 条`;
     if (un) nearSummary += ` · 未约车 ${un}`;
-    const nearBlock = t => `
+    const nearBlock = (t, day) => `
       <div class="day-block" data-id="${t.id}" data-name="${esc(execNameOf(t))}">
         <div class="day-title">${esc(execNameOf(t))} ${t.needCar ? `<span class="tag ${t.carBooked ? 'tag-green' : 'tag-red'}" style="margin-left:6px">${t.carBooked ? '已约车' : '未约车'}</span>` : ''}</div>
-        ${segLinesHtml(t)}
+        ${segLinesOn(t, day)}
       </div>`;
     $('#board-near').innerHTML = `
       <div class="card-tool near-card">
@@ -291,9 +325,9 @@ async function loadBoard() {
         </div>
         ${BOARD.nearOpen ? `
         <div class="day-label">今天（${today}）</div>
-        ${todayTrips.length ? todayTrips.map(nearBlock).join('') : '<div class="muted small">今天暂无行程</div>'}
+        ${todayTrips.length ? todayTrips.map(t => nearBlock(t, today)).join('') : '<div class="muted small">今天暂无行程</div>'}
         <div class="day-label">明天（${tomorrow}）</div>
-        ${tomorrowTrips.length ? tomorrowTrips.map(nearBlock).join('') : '<div class="muted small">明天暂无行程</div>'}` : ''}
+        ${tomorrowTrips.length ? tomorrowTrips.map(t => nearBlock(t, tomorrow)).join('') : '<div class="muted small">明天暂无行程</div>'}` : ''}
       </div>`;
     const head = $('#near-head');
     if (head) head.onclick = () => { BOARD.nearOpen = !BOARD.nearOpen; loadBoard(); };
@@ -304,10 +338,10 @@ async function loadBoard() {
     });
 
     // 3) 行程卡片（当日 / 全部）
-    let cards;
+    let cards, cardDate = '';   // cardDate 非空=当日模式（按天投影）；空=全部模式（完整展示整条行程）
     if (BOARD.mode === 'day') {
-      const date = $('#board-date').value || today;
-      cards = filtered.filter(t => t.date === date).sort((a, b) => tripKey(a).localeCompare(tripKey(b)));
+      cardDate = $('#board-date').value || today;
+      cards = filtered.filter(t => tripOnDate(t, cardDate)).sort((a, b) => tripKeyOn(a, cardDate).localeCompare(tripKeyOn(b, cardDate)));
       if (!cards.length) { box.innerHTML = '<p class="empty">当日暂无行程</p>'; return; }
     } else {
       cards = filtered.slice().sort((a, b) => tripKey(b).localeCompare(tripKey(a)));
@@ -315,8 +349,9 @@ async function loadBoard() {
     }
     box.innerHTML = cards.map(t => `
       <div class="trip-card" data-id="${t.id}">
-        <div class="top"><span class="exec">${esc(execNameOf(t))} · ${t.date} ${weekdayOf(t.date)}</span>${statusTag(t)}</div>
-        ${segLinesHtml(t)}
+        <div class="top"><span class="exec">${esc(execNameOf(t))} · ${cardDate || t.date} ${weekdayOf(cardDate || t.date)}</span>${statusTag(t)}</div>
+        ${cardDate ? segLinesOn(t, cardDate) : segLinesHtml(t)}
+        ${cardDate ? crossDayHint(t, cardDate) : ''}
         <div class="row" style="margin-top:8px;margin-bottom:0">
           <div>${carTags(t)}${t.needCar && t.pickupTime ? ` <span class="tag tag-gray">${esc(t.pickupTime)} ${esc(t.pickupAddr || '')}→${esc(t.dropoffAddr || '')}</span>` : ''}</div>
         </div>
