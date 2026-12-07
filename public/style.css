@@ -82,6 +82,7 @@ section { padding: 14px; }
 .day-title { font-weight: 600; font-size: 14px; margin-bottom: 2px; }
 .seg-line { font-size: 14px; margin-top: 3px; line-height: 1.5; }
 .tag-blue { background: #e8f1fd; color: #2b6cb0; }
+.tag-date { background: #f0ebfb; color: #6b46c1; }
 
 /* ---------- 行程详情弹窗 ---------- */
 .modal { position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 50; display: flex; align-items: flex-end; justify-content: center; }

@@ -174,6 +174,16 @@ function segTextOf(s) {
   if (dep && arr) return dep + '→' + arr;
   return dep || arr || '';
 }
+// 行程段有效日期：段自己的日期优先，缺失时回退到行程主日期（兼容旧数据）
+function segDateOf(s, tripDate) {
+  return (/^\d{4}-\d{2}-\d{2}$/.test((s && s.date) || '') ? s.date : (tripDate || ''));
+}
+// 行程段日期标签：仅当与行程主日期不同时才显示，避免重复
+function segDateTag(s, tripDate) {
+  const d = segDateOf(s, tripDate);
+  if (!d || d === tripDate) return '';
+  return `<span class="tag tag-date">${esc(d.slice(5).replace('-', '/'))} ${esc(weekdayOf(d))}</span> `;
+}
 // 行程的段列表：优先 segments（迁移数据可多段），否则用平铺字段合成单段
 function segsOf(t) {
   if (t.segments && t.segments.length) return t.segments;
@@ -206,7 +216,7 @@ function carTags(t) {
 function segLinesHtml(t) {
   return segsOf(t).map(s => {
     const no = s.flightNo || s.trainNo || '';
-    return `<div class="seg-line">${no ? `<span class="tag tag-blue">${esc(no)}</span> ` : ''}${esc(segTextOf(s))}${s.seat ? `<span class="muted"> · ${esc(s.seat)}</span>` : ''}</div>`;
+    return `<div class="seg-line">${segDateTag(s, t.date)}${no ? `<span class="tag tag-blue">${esc(no)}</span> ` : ''}${esc(segTextOf(s))}${s.seat ? `<span class="muted"> · ${esc(s.seat)}</span>` : ''}</div>`;
   }).join('');
 }
 
@@ -386,8 +396,9 @@ function renderSegs(segs) {
     <div class="seg-edit" data-i="${i}">
       <div class="line"><b>行程段 ${i + 1}</b>${segs.length > 1 ? `<button class="small seg-del" style="color:#c33">删除</button>` : ''}</div>
       <div class="grid2">
-        <label>航班/车次 <input class="s-no" type="text" value="${esc(s.flightNo || s.trainNo || '')}" placeholder="如 G6551 / CZ3456"></label>
+        <label>日期（本段出发日） <input class="s-date" type="date" value="${esc(segDateOf(s, TM ? TM.date : ''))}"></label>
         <label>座位 <input class="s-seat" type="text" value="${esc(s.seat || '')}"></label>
+        <label>航班/车次 <input class="s-no" type="text" value="${esc(s.flightNo || s.trainNo || '')}" placeholder="如 G6551 / CZ3456"></label>
         <label>出发地 <input class="s-dep" type="text" value="${esc(s.depCity || '')}"></label>
         <label>航站楼/车站 <input class="s-depst" type="text" value="${esc(s.depStation || '')}"></label>
         <label>出发时间 <input class="s-dept" type="text" value="${esc(s.depTime || '')}" maxlength="5" placeholder="14:09"></label>
@@ -416,13 +427,14 @@ function collectSegs() {
       arrStation: row.querySelector('.s-arrst').value.trim(),
       arrTime: row.querySelector('.s-arrt').value.trim(),
       seat: row.querySelector('.s-seat').value.trim(),
-      date: TM ? TM.date : '', weekday: TM ? TM.weekday : ''
+      date: row.querySelector('.s-date') ? row.querySelector('.s-date').value.trim() : (TM ? TM.date : ''),
+      weekday: ''
     };
   });
 }
 $('#tm-addseg').onclick = () => {
   const rows = collectSegs();
-  rows.push({ flightNo: '', trainNo: '', depCity: '', depStation: '', depTime: '', arrCity: '', arrStation: '', arrTime: '', seat: '', date: TM.date, weekday: '' });
+  rows.push({ flightNo: '', trainNo: '', depCity: '', depStation: '', depTime: '', arrCity: '', arrStation: '', arrTime: '', seat: '', date: (rows[0] && rows[0].date) || TM.date, weekday: '' });
   renderSegs(rows);
 };
 function setSt(v) {
@@ -540,7 +552,10 @@ function driverSpeechText(cb, baseDateStr) {
 function regBuildSpeech(f, kind) {
   const exec = EXEC_CACHE.find(x => x.id === f.querySelector('.f-exec').value) || {};
   const date = f.querySelector('.f-date').value;
-  const segs = collectRegSegs(f.querySelector('.segs')).map(r => Object.assign({ date, weekday: weekdayOf(date) }, r));
+  const segs = collectRegSegs(f.querySelector('.segs')).map(r => {
+    const d = r.date || date;
+    return Object.assign({}, r, { date: d, weekday: weekdayOf(d) });
+  });
   if (kind === 'car') {
     const type = f.querySelector('.f-cartype').value;
     const isPick = type.indexOf('接机') >= 0;
@@ -595,7 +610,10 @@ function buildSpeech(kind) {  const exec = EXEC_CACHE.find(x => x.id === $tm('#t
     execName: exec.name || execNameOf(TM),
     title: exec.title || '',
     date,
-    segments: segs.map(s => Object.assign({ date, weekday: weekdayOf(date) }, s))
+    segments: segs.map(s => {
+      const d = s.date || date;
+      return Object.assign({}, s, { date: d, weekday: weekdayOf(d) });
+    })
   });
 }
 let tmSpeechKind = '';   // 当前话术框里是哪种话术：car / exec（用于保存回对应字段）
@@ -616,10 +634,15 @@ $tm('#tm-copy').onclick = () => {
 
 $tm('#tm-save').onclick = async () => {
   if (!TM) return;
+  const mainDate = $tm('#tm-date').value;
+  const savedSegs = collectSegs().map(r => {
+    const d = r.date || mainDate;
+    return Object.assign({}, r, { date: d, weekday: weekdayOf(d) });
+  });
   const body = {
     execId: $tm('#tm-exec').value,
-    date: $tm('#tm-date').value,
-    segments: collectSegs(),
+    date: (savedSegs[0] && savedSegs[0].date) || mainDate,
+    segments: savedSegs,
     status: $tm('#tm-status').querySelector('.st.on') ? $tm('#tm-status').querySelector('.st.on').dataset.v : 'active',
     needCar: $tm('#tm-needcar').checked ? 1 : 0,
     carBooked: $tm('#tm-needcar').checked && $tm('#tm-carbooked').checked ? 1 : 0,
@@ -814,8 +837,9 @@ function renderRegSegs(box, segs) {
     <div class="seg-edit" data-i="${i}">
       <div class="line"><b>行程段 ${i + 1}</b>${segs.length > 1 ? `<button class="small r-segdel" style="color:#c33">删除</button>` : ''}</div>
       <div class="grid2">
-        <label>航班/车次 <input class="r-no" type="text" value="${esc(s.flightNo || s.trainNo || '')}" placeholder="如 G6551 / CZ3456"></label>
+        <label>日期（本段出发日） <input class="r-date" type="date" value="${esc(s.date || '')}"></label>
         <label>座位 <input class="r-seat" type="text" value="${esc(s.seat || '')}"></label>
+        <label>航班/车次 <input class="r-no" type="text" value="${esc(s.flightNo || s.trainNo || '')}" placeholder="如 G6551 / CZ3456"></label>
         <label>出发地 <input class="r-dep" type="text" value="${esc(s.depCity || '')}"></label>
         <label>航站楼/车站 <input class="r-depst" type="text" value="${esc(s.depStation || '')}"></label>
         <label>出发时间 <input class="r-dept" type="text" value="${esc(s.depTime || '')}" maxlength="5" placeholder="14:09"></label>
@@ -843,7 +867,8 @@ function collectRegSegs(box) {
       arrCity: row.querySelector('.r-arr').value.trim(),
       arrStation: row.querySelector('.r-arrst').value.trim(),
       arrTime: row.querySelector('.r-arrt').value.trim(),
-      seat: row.querySelector('.r-seat').value.trim()
+      seat: row.querySelector('.r-seat').value.trim(),
+      date: row.querySelector('.r-date') ? row.querySelector('.r-date').value.trim() : ''
     };
   });
 }
@@ -879,7 +904,9 @@ function renderParsed(segments, execName, rawText, learned, carSpeech, execSpeec
   renderRegSegs(segsBox, segs);
   f.querySelector('.btn-addseg').onclick = () => {
     const rows = collectRegSegs(segsBox);
-    rows.push(blankRegSeg());
+    const blank = blankRegSeg();
+    blank.date = (rows[0] && rows[0].date) || f.querySelector('.f-date').value || todayStr();
+    rows.push(blank);
     renderRegSegs(segsBox, rows);
   };
 
@@ -917,9 +944,15 @@ function renderParsed(segments, execName, rawText, learned, carSpeech, execSpeec
     const segRows = collectRegSegs(segsBox);
     if (!date) return toast('请选择日期');
     if (!segRows.length || (!segRows[0].depCity && !segRows[0].flightNo && !segRows[0].trainNo)) return toast('请至少填写一段行程');
+    // 每段用自己的出发日（跨天往返/联程）；主日期仍取首段，兼容看板/提醒/排序
+    const savedSegs = segRows.map(r => {
+      const d = r.date || date;
+      return Object.assign({}, r, { date: d, weekday: weekdayOf(d) });
+    });
+    const mainDate = (savedSegs[0] && savedSegs[0].date) || date;
     const body = {
-      execId: sel.value, date,
-      segments: segRows.map(r => Object.assign({ date, weekday: weekdayOf(date) }, r)),
+      execId: sel.value, date: mainDate,
+      segments: savedSegs,
       status: 'active',
       needCar: needcar.checked ? 1 : 0,
       carType: needcar.checked ? f.querySelector('.f-cartype').value : '',
@@ -1038,7 +1071,9 @@ $('#btn-his-export').onclick = () => {
     const e = EXEC_CACHE.find(x => x.id === t.execId) || {};
     const segs = segsOf(t).map(s => {
       const no = s.flightNo || s.trainNo || '';
-      return `${no ? no + ' ' : ''}${(s.depCity || '') + (s.depStation || '')} ${s.depTime || ''} → ${(s.arrCity || '') + (s.arrStation || '')} ${s.arrTime || ''}${s.seat ? '（' + s.seat + '）' : ''}`;
+      const sd = segDateOf(s, t.date);
+      const dtag = (sd && sd !== t.date) ? sd + ' ' : '';
+      return `${dtag}${no ? no + ' ' : ''}${(s.depCity || '') + (s.depStation || '')} ${s.depTime || ''} → ${(s.arrCity || '') + (s.arrStation || '')} ${s.arrTime || ''}${s.seat ? '（' + s.seat + '）' : ''}`;
     }).join('\n');
     return {
       '日期': t.date, '星期': weekdayOf(t.date), '高管': e.name || '', '职务': e.title || '',
