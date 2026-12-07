@@ -24,14 +24,43 @@ function tomorrowStr() {
   return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`;
 }
 
-// 当天+明天：需约车且未约车且状态正常的行程
+// 段的约车信息：段级优先；旧数据（段无 needCar 字段）回退到行程级（归首段）
+function segCarOf(t, i) {
+  const segs = (t.segments && t.segments.length) ? t.segments : [{}];
+  const s = segs[i] || {};
+  if (s && 'needCar' in s) {
+    return { needCar: !!s.needCar, carBooked: !!s.carBooked, carType: s.carType || '', pickupTime: s.pickupTime || '', pickupAddr: s.pickupAddr || '', dropoffAddr: s.dropoffAddr || '', carInfo: s.carInfo || '' };
+  }
+  if (i === 0 && t.needCar) {
+    return { needCar: true, carBooked: !!t.carBooked, carType: t.carType || '', pickupTime: t.pickupTime || '', pickupAddr: t.pickupAddr || '', dropoffAddr: t.dropoffAddr || '', carInfo: t.carInfo || '' };
+  }
+  return { needCar: false, carBooked: false, carType: '', pickupTime: '', pickupAddr: '', dropoffAddr: '', carInfo: '' };
+}
+function segDateOf(t, i) {
+  const segs = (t.segments && t.segments.length) ? t.segments : [{}];
+  const s = segs[i] || {};
+  return (/^\d{4}-\d{2}-\d{2}$/.test(s.date || '') ? s.date : (t.date || ''));
+}
+
+// 当天+明天：需约车且未约车且状态正常的「行程段」（每段独立约车状态，跨天往返送机/接机各自提醒）
+// 返回段条目数组：{ trip, segIndex, date, car }
 function unbookedTrips(db) {
   const days = new Set([todayStr(), tomorrowStr()]);
   const activeExec = e => e && e.active !== false;
-  return db.trips.filter(t =>
-    days.has(t.date) && t.needCar && !t.carBooked && t.status === 'active' &&
-    activeExec(db.execs.find(e => e.id === t.execId))
-  );
+  const out = [];
+  for (const t of db.trips) {
+    if (t.status !== 'active') continue;
+    if (!activeExec(db.execs.find(e => e.id === t.execId))) continue;
+    const n = (t.segments && t.segments.length) ? t.segments.length : 1;
+    for (let i = 0; i < n; i++) {
+      const car = segCarOf(t, i);
+      if (!car.needCar || car.carBooked) continue;
+      const d = segDateOf(t, i);
+      if (!days.has(d)) continue;
+      out.push({ trip: t, segIndex: i, date: d, car });
+    }
+  }
+  return out;
 }
 
 // 每种模式允许的北京小时区间（含端点）。兜底：即使定时任务被 GitHub 排队延迟到
@@ -80,10 +109,10 @@ async function run(mode, force = false) {
   if (hookKey) {
     if (trips.length > 0) {
       const groups = new Map();  // execId -> { name, title, today, tomorrow }
-      for (const t of trips) {
-        const e = db.execs.find(x => x.id === t.execId) || { name: '未知高管' };
+      for (const it of trips) {
+        const e = db.execs.find(x => x.id === it.trip.execId) || { name: '未知高管' };
         const g = groups.get(e.id) || { name: e.name, title: e.title || '', today: 0, tomorrow: 0 };
-        if (t.date === day) g.today++; else g.tomorrow++;
+        if (it.date === day) g.today++; else g.tomorrow++;
         groups.set(e.id, g);
       }
       const lines = [...groups.values()].map(g => {
@@ -104,7 +133,7 @@ async function run(mode, force = false) {
         head = `【催办提醒 ${day} ${hour}:00】`;
         tail = `\n已超过 ${deadline}，请尽快完成约车并标记「已约车」，约好后提醒自动停止。`;
       }
-      const text = `${head}今明两天共 ${trips.length} 条行程未约车：\n${lines.join('\n')}${tail}`;
+      const text = `${head}今明两天共 ${trips.length} 趟用车未安排（按行程段独立统计）：\n${lines.join('\n')}${tail}`;
       hook = await wecom.sendHookWebhook(hookKey, text);
       if (!hook.ok) detail.push(`webhook: ${hook.errmsg || hook.error || '发送失败'}`);
     } else {
@@ -119,14 +148,14 @@ async function run(mode, force = false) {
       if (u.status !== 'active' || !u.wecomUserid) continue;
       const execIds = new Set(u.execIds || []);
       if (u.role === 'admin') db.execs.forEach(e => execIds.add(e.id));
-      const mine = trips.filter(t => execIds.has(t.execId));
+      const mine = trips.filter(it => execIds.has(it.trip.execId));
       if (!mine.length) continue;
       const title = mode === 'morning' ? `约车提醒 · 待约 ${mine.length} 条`
         : mode === 'deadline' ? `约车截止提醒 · 待约 ${mine.length} 条`
         : `催办提醒 · 仍未约车 ${mine.length} 条`;
       const desc = mode === 'hourly'
-        ? `您好 ${u.name || u.username}，今明两天尚有 ${mine.length} 条行程未完成约车（已超过 ${deadline}），请尽快处理并在应用中勾选「已约车」。`
-        : `您好 ${u.name || u.username}，今明两天共有 ${mine.length} 条行程需安排用车${mode === 'deadline' ? `，请在 ${deadline} 前` : ''}完成并在应用中勾选「已约车」。`;
+        ? `您好 ${u.name || u.username}，今明两天尚有 ${mine.length} 趟用车未安排（已超过 ${deadline}），请尽快处理并在应用中勾选「已约车」。`
+        : `您好 ${u.name || u.username}，今明两天共有 ${mine.length} 趟用车需安排${mode === 'deadline' ? `，请在 ${deadline} 前` : ''}完成并在应用中勾选「已约车」。`;
       try {
         const rr = await wecom.sendTextCard(u.wecomUserid, title, desc, process.env.APP_HOME_URL || '');
         if (rr.errcode === 0) sent++; else { failed++; detail.push(`${u.username}: [${rr.errcode}] ${rr.errmsg}`); }

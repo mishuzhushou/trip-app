@@ -242,10 +242,37 @@ app.post('/api/trips', requireAuth, (req, res) => {
     remark: b.remark || '', rawText: b.rawText || '',
     createdBy: req.user.id, createdAt: Date.now(), updatedAt: Date.now()
   };
+  normalizeTripCar(t);   // 段级约车物化 + 行程级 needCar 派生
   db.trips.push(t);
   DB.save();
   res.json({ ok: true, trip: t });
 });
+
+// ---------- 段级约车：每段独立的约车状态与用车信息（跨天往返的送机/接机各自独立） ----------
+// 旧数据兼容：段无 needCar 字段视为旧格式，行程级约车信息物化到首段；行程级 needCar 由段级派生
+const CAR_KEYS = ['carType', 'pickupTime', 'pickupAddr', 'dropoffAddr', 'carInfo'];
+function normalizeTripCar(t) {
+  const segs = (t.segments && t.segments.length) ? t.segments : [];
+  if (!segs.length) return;
+  const legacy = segs.every(s => !(s && 'needCar' in s));
+  segs.forEach((s, i) => {
+    if (!s || typeof s !== 'object') return;
+    if (legacy) {
+      if (i === 0 && t.needCar) {
+        s.needCar = 1; s.carBooked = t.carBooked ? 1 : 0;
+        CAR_KEYS.forEach(k => { s[k] = t[k] || ''; });
+      } else {
+        s.needCar = 0; s.carBooked = 0;
+        CAR_KEYS.forEach(k => { s[k] = ''; });
+      }
+    } else {
+      s.needCar = s.needCar ? 1 : 0;
+      s.carBooked = s.carBooked ? 1 : 0;
+      CAR_KEYS.forEach(k => { s[k] = s[k] || ''; });
+    }
+  });
+  t.needCar = segs.some(s => s && s.needCar) ? 1 : 0;
+}
 
 // 行程上允许更新的字段（含小程序迁移来的扩展字段）
 const TRIP_FIELDS = ['date', 'depCity', 'depTime', 'arrCity', 'arrTime', 'seat', 'no', 'vehicle', 'needCar',
@@ -256,7 +283,18 @@ app.post('/api/trips/:id', requireAuth, (req, res) => {
   if (!t) return res.status(404).json({ error: '行程不存在' });
   if (!visibleExecIds(req.user).includes(t.execId)) return res.status(403).json({ error: '无权操作该行程' });
   const b = req.body || {};
-  if ('carBooked' in b) t.carBooked = b.carBooked ? 1 : 0;
+  if ('carBooked' in b) {
+    // 段级约车：带 segIndex 时切换指定段（跨天往返的送机/接机各自独立）；
+    // 无 segIndex 视为旧语义，落到首段（回退规则下首段即行程级约车）；无 segments 的旧单段行程仍用行程级字段
+    const idx = Number(b.segIndex);
+    const seg = (t.segments && t.segments.length && Number.isInteger(idx) && t.segments[idx]) ? t.segments[idx] : null;
+    if (seg) { seg.needCar = 1; seg.carBooked = b.carBooked ? 1 : 0; }
+    else {
+      t.carBooked = b.carBooked ? 1 : 0;
+      const s0 = t.segments && t.segments[0];
+      if (s0 && (s0.needCar || t.needCar)) { s0.needCar = 1; s0.carBooked = b.carBooked ? 1 : 0; }
+    }
+  }
   if ('status' in b && ['active', 'changed', 'cancelled'].includes(b.status)) t.status = b.status;
   if ('remark' in b) t.remark = b.remark;
   if ('segments' in b && Array.isArray(b.segments)) {
@@ -275,6 +313,7 @@ app.post('/api/trips/:id', requireAuth, (req, res) => {
   for (const k of TRIP_FIELDS) {
     if (k in b && b[k] !== undefined) t[k] = b[k];   // 允许清空（详情编辑需要）
   }
+  normalizeTripCar(t);   // 段级约车规范化 + 行程级 needCar 派生（兼容旧数据/旧调用）
   t.updatedAt = Date.now();
   DB.save();
   res.json({ ok: true, trip: t });

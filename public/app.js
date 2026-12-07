@@ -210,10 +210,15 @@ function statusTag(t) {
   return `<span class="tag ${cls}">${s}</span>`;
 }
 function carTags(t) {
-  if (!t.needCar) return '<span class="tag tag-gray">不约车</span>';
-  let s = `<span class="tag ${t.carBooked ? 'tag-green' : 'tag-red'}">${t.carBooked ? '已约车' : '未约车'}${t.carType ? '·' + esc(t.carType) : ''}</span>`;
-  if (t.carInfo) s += ` <span class="tag tag-gray">${esc(t.carInfo)}</span>`;
-  return s;
+  // 段级约车：列出所有需约车段的状态标签（旧数据回退首段）
+  const tags = segsOf(t).map((s, i) => {
+    const c = segCarOf(t, i);
+    let h = segCarTag(c);
+    if (c.needCar && c.carInfo) h += ` <span class="tag tag-gray">${esc(c.carInfo)}</span>`;
+    return h;
+  }).filter(x => x && x.trim());
+  if (!tags.length) return '<span class="tag tag-gray">不约车</span>';
+  return tags.join(' ');
 }
 function segLinesHtml(t) {
   return segsOf(t).map(s => {
@@ -251,6 +256,56 @@ function crossDayHint(t, date) {
   const others = segDatesOf(t).filter(d => d && d !== date);
   if (!others.length) return '';
   return `<div class="muted small" style="margin-top:3px;opacity:.85">跨天行程 · 另有 ${esc(others.map(d => d.slice(5).replace('-', '/')).join('、'))} 的行程段，点卡片查看完整</div>`;
+}
+// ===== 段级约车（每段独立的约车状态与用车信息，跨天往返送机/接机各自独立） =====
+// 段的约车信息：段级优先；旧数据（段无 needCar 字段）回退到行程级（归首段）
+function segCarOf(t, i) {
+  const s = segsOf(t)[i] || {};
+  if (s && 'needCar' in s) {
+    return { needCar: !!s.needCar, carBooked: !!s.carBooked, carType: s.carType || '', pickupTime: s.pickupTime || '', pickupAddr: s.pickupAddr || '', dropoffAddr: s.dropoffAddr || '', carInfo: s.carInfo || '' };
+  }
+  if (i === 0 && t.needCar) {
+    return { needCar: true, carBooked: !!t.carBooked, carType: t.carType || '', pickupTime: t.pickupTime || '', pickupAddr: t.pickupAddr || '', dropoffAddr: t.dropoffAddr || '', carInfo: t.carInfo || '' };
+  }
+  return { needCar: false, carBooked: false, carType: '', pickupTime: '', pickupAddr: '', dropoffAddr: '', carInfo: '' };
+}
+// 指定日期的段（带原索引）：看板按天展示/操作用
+function daySegs(t, date) {
+  return segsOf(t).map((s, i) => ({ s, i })).filter(x => segDateOf(x.s, t.date) === date);
+}
+// 段约车状态标签
+function segCarTag(c) {
+  if (!c || !c.needCar) return '';
+  return `<span class="tag ${c.carBooked ? 'tag-green' : 'tag-red'}">${c.carBooked ? '已约车' : '未约车'}${c.carType ? '·' + esc(c.carType) : ''}</span>`;
+}
+// 卡片约车标签：date 非空只显示该日段，空显示全部段
+function carTagsOn(t, date) {
+  const list = date ? daySegs(t, date) : segsOf(t).map((s, i) => ({ s, i }));
+  const tags = list.map(x => {
+    const c = segCarOf(t, x.i);
+    let h = segCarTag(c);
+    if (c.needCar && c.pickupTime) h += ` <span class="tag tag-gray">${esc(c.pickupTime)} ${esc(c.pickupAddr || '')}→${esc(c.dropoffAddr || '')}</span>`;
+    return h;
+  }).filter(x => x && x.trim());
+  return tags.join(' ') || '<span class="tag tag-gray">不约车</span>';
+}
+// 卡片约车按钮：对需约车段逐段生成（data-seg 标记段索引）
+function carButtonsHtml(t, date) {
+  const list = date ? daySegs(t, date) : segsOf(t).map((s, i) => ({ s, i }));
+  return list.filter(x => segCarOf(t, x.i).needCar).map(x => {
+    const c = segCarOf(t, x.i);
+    return `<button class="small ${c.carBooked ? 'ghost' : 'primary'} act-car" data-seg="${x.i}" data-v="${c.carBooked ? 0 : 1}">${c.carBooked ? '✓ 已约车（点击取消）' : '标记已约车'}</button>`;
+  }).join(' ');
+}
+// Excel 约车明细（按段）
+function carTagsText(t) {
+  const list = segsOf(t).map((s, i) => ({ s, i })).filter(x => segCarOf(t, x.i).needCar);
+  if (!list.length) return '不约车';
+  return list.map(x => {
+    const c = segCarOf(t, x.i);
+    const d = (segDateOf(x.s, t.date) || t.date || '');
+    return `${d.slice(5).replace('-', '/')} ${c.carBooked ? '已约车' : '未约车'}${c.carType ? '·' + c.carType : ''}`;
+  }).join('；');
 }
 // ===== 跨天行程按日投影 END =====
 
@@ -290,18 +345,23 @@ async function loadBoard() {
 
     const todayTrips = list.filter(t => tripOnDate(t, today) && active(t)).sort((a, b) => tripKeyOn(a, today).localeCompare(tripKeyOn(b, today)));
     const tomorrowTrips = list.filter(t => tripOnDate(t, tomorrow) && active(t)).sort((a, b) => tripKeyOn(a, tomorrow).localeCompare(tripKeyOn(b, tomorrow)));
-    const tomorrowCar = tomorrowTrips.filter(t => t.needCar);
+    // 明日需约车：按「明天的行程段」展开（每段独立约车状态，跨天往返的回程接机也会出现在对应日期）
+    const tomorrowCarItems = [];
+    tomorrowTrips.forEach(t => daySegs(t, tomorrow).forEach(x => {
+      const c = segCarOf(t, x.i);
+      if (c.needCar) tomorrowCarItems.push({ t, car: c });
+    }));
 
     // 1) 明日需约车卡片（条目点击进详情；🔔立即提醒按钮，对齐小程序）
-    $('#board-tomorrowcar').innerHTML = tomorrowCar.length ? `
+    $('#board-tomorrowcar').innerHTML = tomorrowCarItems.length ? `
       <div class="card-tool warn-card">
-        <div class="row" style="margin-bottom:4px"><b style="color:#c05621">⚠️ 明日需约车（${tomorrowCar.length}）</b>
+        <div class="row" style="margin-bottom:4px"><b style="color:#c05621">⚠️ 明日需约车（${tomorrowCarItems.length}）</b>
           <span class="flex1"></span><button id="btn-tomcar-remind" class="small ghost">🔔 立即提醒</button></div>
-        ${tomorrowCar.map(t => `<div class="small muted car-line" data-id="${t.id}"><span class="tag ${t.carBooked ? 'tag-green' : 'tag-red'}">${t.carBooked ? '已约车' : '未约车'}</span>
-          ${esc(execNameOf(t))} · ${t.date}${weekdayOf(t.date)} · ${esc(t.carType || '')} · ${esc(t.pickupTime || '')} ${esc(t.pickupAddr || '')}→${esc(t.dropoffAddr || '')}
-          ${t.carInfo ? ' · ' + esc(t.carInfo) : ''}</div>`).join('')}
+        ${tomorrowCarItems.map(x => `<div class="small muted car-line" data-id="${x.t.id}"><span class="tag ${x.car.carBooked ? 'tag-green' : 'tag-red'}">${x.car.carBooked ? '已约车' : '未约车'}</span>
+          ${esc(execNameOf(x.t))} · ${tomorrow}${weekdayOf(tomorrow)} · ${esc(x.car.carType || '')} · ${esc(x.car.pickupTime || '')} ${esc(x.car.pickupAddr || '')}→${esc(x.car.dropoffAddr || '')}
+          ${x.car.carInfo ? ' · ' + esc(x.car.carInfo) : ''}</div>`).join('')}
       </div>` : '';
-    tomorrowCar.forEach(t => { BOARD.cache[t.id] = t; });
+    tomorrowCarItems.forEach(x => { BOARD.cache[x.t.id] = x.t; });
     const tomRemind = $('#btn-tomcar-remind');
     if (tomRemind) tomRemind.onclick = remindNow;
     $('#board-tomorrowcar').querySelectorAll('.car-line').forEach(line => {
@@ -309,12 +369,12 @@ async function loadBoard() {
     });
 
     // 2) 今明两天行程（可折叠；条目点击进详情、长按/右键删除，对齐小程序）
-    const un = tomorrowTrips.filter(t => t.needCar && !t.carBooked).length;
+    const un = tomorrowTrips.reduce((n, t) => n + daySegs(t, tomorrow).filter(x => { const c = segCarOf(t, x.i); return c.needCar && !c.carBooked; }).length, 0);
     let nearSummary = `今天 ${todayTrips.length} 条 · 明天 ${tomorrowTrips.length} 条`;
     if (un) nearSummary += ` · 未约车 ${un}`;
     const nearBlock = (t, day) => `
       <div class="day-block" data-id="${t.id}" data-name="${esc(execNameOf(t))}">
-        <div class="day-title">${esc(execNameOf(t))} ${t.needCar ? `<span class="tag ${t.carBooked ? 'tag-green' : 'tag-red'}" style="margin-left:6px">${t.carBooked ? '已约车' : '未约车'}</span>` : ''}</div>
+        <div class="day-title">${esc(execNameOf(t))} ${daySegs(t, day).map(x => segCarTag(segCarOf(t, x.i))).filter(Boolean).join(' ')}</div>
         ${segLinesOn(t, day)}
       </div>`;
     $('#board-near').innerHTML = `
@@ -353,10 +413,10 @@ async function loadBoard() {
         ${cardDate ? segLinesOn(t, cardDate) : segLinesHtml(t)}
         ${cardDate ? crossDayHint(t, cardDate) : ''}
         <div class="row" style="margin-top:8px;margin-bottom:0">
-          <div>${carTags(t)}${t.needCar && t.pickupTime ? ` <span class="tag tag-gray">${esc(t.pickupTime)} ${esc(t.pickupAddr || '')}→${esc(t.dropoffAddr || '')}</span>` : ''}</div>
+          <div>${carTagsOn(t, cardDate)}</div>
         </div>
         <div class="actions">
-          ${t.needCar ? `<button class="small ${t.carBooked ? 'ghost' : 'primary'} act-car" data-v="${t.carBooked ? 0 : 1}">${t.carBooked ? '✓ 已约车（点击取消）' : '标记已约车'}</button>` : ''}
+          ${carButtonsHtml(t, cardDate)}
           <button class="small act-del">删除</button>
           <span class="muted small" style="align-self:center;margin-left:auto">点卡片改行程/状态</span>
         </div>
@@ -367,7 +427,7 @@ async function loadBoard() {
     });
     box.querySelectorAll('.act-car').forEach(b => b.onclick = async e => {
       const id = e.target.closest('.trip-card').dataset.id;
-      try { await api('/trips/' + id, { method: 'POST', body: { carBooked: Number(e.target.dataset.v) } }); toast('已更新'); loadBoard(); }
+      try { await api('/trips/' + id, { method: 'POST', body: { segIndex: Number(e.target.dataset.seg || 0), carBooked: Number(e.target.dataset.v) } }); toast('已更新'); loadBoard(); }
       catch (err) { toast(err.message); }
     });
     box.querySelectorAll('.act-del').forEach(b => b.onclick = async e => {
@@ -397,19 +457,10 @@ function openDetail(id) {
   sel.innerHTML = EXEC_CACHE.map(e => `<option value="${e.id}">${esc(e.name)}${e.title ? '（' + esc(e.title) + '）' : ''}</option>`).join('');
   sel.value = t.execId;
   $tm('#tm-date').value = t.date;
-  // 行程段
-  renderSegs(segsOf(t).map(s => Object.assign({}, s)));
+  // 行程段（每段带自己的段级约车信息，旧数据回退首段）
+  renderSegs(segsOf(t).map((s, i) => Object.assign({}, s, { _car: segCarOf(t, i) })));
   // 状态
   setSt(t.status || 'active');
-  // 约车
-  $tm('#tm-needcar').checked = !!t.needCar;
-  $tm('#tm-carbooked').checked = !!t.carBooked;
-  $tm('#tm-cartype').value = t.carType || '';
-  $tm('#tm-pickupt').value = t.pickupTime || '';
-  $tm('#tm-pickupa').value = t.pickupAddr || '';
-  $tm('#tm-dropoffa').value = t.dropoffAddr || '';
-  $tm('#tm-carinfo').value = t.carInfo || '';
-  syncCar();
   $tm('#tm-raw').value = t.rawText || '';
   // 已保存的人工编辑话术：可继续在框里改；有则显示，无则隐藏
   const savedIsExec = !t.carSpeech && !!t.execSpeech;
@@ -426,8 +477,11 @@ $('#tm-close').onclick = closeDetail;
 $('#trip-modal').onclick = e => { if (e.target.id === 'trip-modal') closeDetail(); };
 
 function renderSegs(segs) {
+  const CAR_TYPES = ['送机/站', '接机/站', '临时'];
   const box = $tm('#tm-segs');
-  box.innerHTML = segs.map((s, i) => `
+  box.innerHTML = segs.map((s, i) => {
+    const car = s._car || s;   // 优先用 openDetail 传入的段级约车，其次用收集行自带的段级字段
+    return `
     <div class="seg-edit" data-i="${i}">
       <div class="line"><b>行程段 ${i + 1}</b>${segs.length > 1 ? `<button class="small seg-del" style="color:#c33">删除</button>` : ''}</div>
       <div class="grid2">
@@ -441,7 +495,23 @@ function renderSegs(segs) {
         <label>航站楼/车站 <input class="s-arrst" type="text" value="${esc(s.arrStation || '')}"></label>
         <label>到达时间 <input class="s-arrt" type="text" value="${esc(s.arrTime || '')}" maxlength="5" placeholder="18:11"></label>
       </div>
-    </div>`).join('');
+      <label class="chk seg-car"><input class="s-needcar" type="checkbox" ${car.needCar ? 'checked' : ''}> 此段需约车</label>
+      <div class="car-extra ${car.needCar ? '' : 'hidden'}">
+        <div class="grid2">
+          <label>车型 <select class="s-cartype">${CAR_TYPES.map(v => `<option ${v === (car.carType || '') ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+          <label class="chk"><input class="s-booked" type="checkbox" ${car.needCar && car.carBooked ? 'checked' : ''}> 已约车</label>
+          <label>上车时间 <input class="s-pickupt" type="text" inputmode="numeric" maxlength="5" value="${esc(car.pickupTime || '')}" placeholder="如 11:00"></label>
+          <label>上车地点 <input class="s-pickupa" type="text" value="${esc(car.pickupAddr || '')}" placeholder="如 白云机场T2"></label>
+          <label>下车地点 <input class="s-dropoffa" type="text" value="${esc(car.dropoffAddr || '')}"></label>
+        </div>
+        <label>车辆信息（司机/车牌，可留空） <input class="s-carinfo" type="text" value="${esc(car.carInfo || '')}"></label>
+      </div>
+    </div>`;
+  }).join('');
+  box.querySelectorAll('.seg-edit').forEach(row => {
+    const nc = row.querySelector('.s-needcar');
+    if (nc) nc.onchange = () => row.querySelector('.car-extra').classList.toggle('hidden', !nc.checked);
+  });
   box.querySelectorAll('.seg-del').forEach(b => b.onclick = () => {
     const rows = collectSegs();
     rows.splice(Number(b.closest('.seg-edit').dataset.i), 1);
@@ -452,6 +522,8 @@ function collectSegs() {
   return Array.from($tm('#tm-segs').querySelectorAll('.seg-edit')).map(row => {
     const no = row.querySelector('.s-no').value.trim();
     const isFlight = /^[A-Z0-9]{2}\d/i.test(no.replace(/\(.*\)/, ''));
+    const nc = row.querySelector('.s-needcar');
+    const on = nc && nc.checked;
     return {
       flightNo: isFlight ? no : '',
       trainNo: isFlight ? '' : no,
@@ -463,7 +535,15 @@ function collectSegs() {
       arrTime: row.querySelector('.s-arrt').value.trim(),
       seat: row.querySelector('.s-seat').value.trim(),
       date: row.querySelector('.s-date') ? row.querySelector('.s-date').value.trim() : (TM ? TM.date : ''),
-      weekday: ''
+      weekday: '',
+      // 段级约车：每段独立的约车状态与用车信息
+      needCar: on ? 1 : 0,
+      carBooked: on && row.querySelector('.s-booked').checked ? 1 : 0,
+      carType: on ? row.querySelector('.s-cartype').value : '',
+      pickupTime: on ? row.querySelector('.s-pickupt').value.trim() : '',
+      pickupAddr: on ? row.querySelector('.s-pickupa').value.trim() : '',
+      dropoffAddr: on ? row.querySelector('.s-dropoffa').value.trim() : '',
+      carInfo: on ? row.querySelector('.s-carinfo').value.trim() : ''
     };
   });
 }
@@ -478,16 +558,6 @@ function setSt(v) {
   $tm('#tm-reenter').classList.toggle('hidden', v !== 'changed');
 }
 $tm('#tm-status').querySelectorAll('.st').forEach(b => b.onclick = () => setSt(b.dataset.v));
-function syncCar() {
-  const on = $tm('#tm-needcar').checked;
-  ['tm-cartype', 'tm-pickupt', 'tm-pickupa', 'tm-dropoffa', 'tm-carinfo'].forEach(id => { $tm('#' + id).disabled = !on; });
-  const booked = $tm('#tm-carbooked').checked;
-  $tm('#tm-remind-hint').textContent = on
-    ? (booked ? '✅ 已确认约车，系统将停止该行程的追提醒。' : '车约好后请勾选「确认已约车」，否则 17:00 后系统每小时提醒一次。')
-    : '该行程不约车，不参与提醒。';
-}
-$tm('#tm-needcar').onchange = syncCar;
-$tm('#tm-carbooked').onchange = syncCar;
 
 // ---------- 话术生成（完整移植小程序 genSpeech 模板） ----------
 function mdOf(dateStr) {
@@ -592,24 +662,29 @@ function regBuildSpeech(f, kind) {
     return Object.assign({}, r, { date: d, weekday: weekdayOf(d) });
   });
   if (kind === 'car') {
-    const type = f.querySelector('.f-cartype').value;
+    // 约车话术按段生成：取第一个勾选「此段需约车」的段（跨天往返的送机/接机各自生成）
+    const rows = collectRegSegs(f.querySelector('.segs'));
+    const r0 = rows.find(r => r.needCar);
+    if (!r0) return '请先在行程段中勾选「此段需约车」，再生成约车话术';
+    const d0 = r0.date || date;
+    const seg = Object.assign({}, r0, { date: d0, weekday: weekdayOf(d0) });
+    const type = r0.carType || '';
     const isPick = type.indexOf('接机') >= 0;
-    const seg = segs[0] || {};
     // 未填上车时间兜底：送机 = 起飞前 2.5 小时；接机 = 落地时间
     const flightTime = (isPick ? seg.arrTime : seg.depTime) || '';
-    let useTime = f.querySelector('.f-pickupt').value;
+    let useTime = r0.pickupTime;
     if (!useTime && flightTime) useTime = isPick ? flightTime : minusMinutes(flightTime, 150);
     return driverSpeechText({
       carType: type,
       execName: exec.name || '',
       title: exec.title || '',
-      date, weekday: weekdayOf(date),
+      date: d0, weekday: weekdayOf(d0),
       pickupTime: useTime,
       terminal: isPick ? ((seg.arrCity || '') + (seg.arrStation || '')) : ((seg.depCity || '') + (seg.depStation || '')),
       flightNo: seg.flightNo || seg.trainNo || '',
       flightTime,
-      fromAddr: f.querySelector('.f-pickupa').value.trim(),
-      destAddr: f.querySelector('.f-dropoffa').value.trim(),
+      fromAddr: r0.pickupAddr || '',
+      destAddr: r0.dropoffAddr || '',
       phone: (f.querySelector('.f-exphone') ? f.querySelector('.f-exphone').value.trim() : '') || exec.phone || ''
     });
   }
@@ -620,24 +695,29 @@ function buildSpeech(kind) {  const exec = EXEC_CACHE.find(x => x.id === $tm('#t
   const date = $tm('#tm-date').value;
   const segs = collectSegs();
   if (kind === 'car') {
-    const type = $tm('#tm-cartype').value;
+    // 约车话术按段生成：取第一个勾选「此段需约车」的段（跨天往返的送机/接机各自生成）
+    const rows = collectSegs();
+    const r0 = rows.find(r => r.needCar);
+    if (!r0) return '此行程没有勾选需约车的行程段，请在行程段中勾选「此段需约车」';
+    const d0 = r0.date || date;
+    const seg = Object.assign({}, r0, { date: d0, weekday: weekdayOf(d0) });
+    const type = r0.carType || '';
     const isPick = type.indexOf('接机') >= 0;
-    const seg = segs[0] || {};
     // 未填用车时间兜底：送机 = 起飞前 2.5 小时；接机 = 落地时间
     const flightTime = (isPick ? seg.arrTime : seg.depTime) || '';
-    let useTime = $tm('#tm-pickupt').value;
+    let useTime = r0.pickupTime;
     if (!useTime && flightTime) useTime = isPick ? flightTime : minusMinutes(flightTime, 150);
     return driverSpeechText({
       carType: type,
       execName: exec.name || execNameOf(TM),
       title: exec.title || '',
-      date, weekday: weekdayOf(date),
+      date: d0, weekday: weekdayOf(d0),
       pickupTime: useTime,
       terminal: isPick ? ((seg.arrCity || '') + (seg.arrStation || '')) : ((seg.depCity || '') + (seg.depStation || '')),
       flightNo: seg.flightNo || seg.trainNo || '',
       flightTime,
-      fromAddr: $tm('#tm-pickupa').value.trim(),
-      destAddr: $tm('#tm-dropoffa').value.trim(),
+      fromAddr: r0.pickupAddr || '',
+      destAddr: r0.dropoffAddr || '',
       phone: exec.phone || ''
     });
   }
@@ -678,14 +758,7 @@ $tm('#tm-save').onclick = async () => {
     execId: $tm('#tm-exec').value,
     date: (savedSegs[0] && savedSegs[0].date) || mainDate,
     segments: savedSegs,
-    status: $tm('#tm-status').querySelector('.st.on') ? $tm('#tm-status').querySelector('.st.on').dataset.v : 'active',
-    needCar: $tm('#tm-needcar').checked ? 1 : 0,
-    carBooked: $tm('#tm-needcar').checked && $tm('#tm-carbooked').checked ? 1 : 0,
-    carType: $tm('#tm-needcar').checked ? $tm('#tm-cartype').value : '',
-    pickupTime: $tm('#tm-needcar').checked ? $tm('#tm-pickupt').value : '',
-    pickupAddr: $tm('#tm-needcar').checked ? $tm('#tm-pickupa').value.trim() : '',
-    dropoffAddr: $tm('#tm-needcar').checked ? $tm('#tm-dropoffa').value.trim() : '',
-    carInfo: $tm('#tm-needcar').checked ? $tm('#tm-carinfo').value.trim() : ''
+    status: $tm('#tm-status').querySelector('.st.on') ? $tm('#tm-status').querySelector('.st.on').dataset.v : 'active'
   };
   // 保存人工编辑过的话术（框里有内容才写入对应字段）
   const speechVal = $tm('#tm-speech-out').value;
@@ -868,7 +941,10 @@ function normalizeParsedSeg(s) {
   return row;
 }
 function renderRegSegs(box, segs) {
-  box.innerHTML = segs.map((s, i) => `
+  const CAR_TYPES = ['送机/站', '接机/站', '临时'];
+  box.innerHTML = segs.map((s, i) => {
+    const car = s._car || s;   // 优先用详情传入的段级约车，其次用收集行自带的段级字段
+    return `
     <div class="seg-edit" data-i="${i}">
       <div class="line"><b>行程段 ${i + 1}</b>${segs.length > 1 ? `<button class="small r-segdel" style="color:#c33">删除</button>` : ''}</div>
       <div class="grid2">
@@ -882,7 +958,23 @@ function renderRegSegs(box, segs) {
         <label>航站楼/车站 <input class="r-arrst" type="text" value="${esc(s.arrStation || '')}"></label>
         <label>到达时间 <input class="r-arrt" type="text" value="${esc(s.arrTime || '')}" maxlength="5" placeholder="18:11"></label>
       </div>
-    </div>`).join('');
+      <label class="chk seg-car"><input class="r-needcar" type="checkbox" ${car.needCar ? 'checked' : ''}> 此段需约车</label>
+      <div class="car-extra ${car.needCar ? '' : 'hidden'}">
+        <div class="grid2">
+          <label>车型 <select class="r-cartype">${CAR_TYPES.map(v => `<option ${v === (car.carType || '') ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+          <label class="chk"><input class="r-booked" type="checkbox" ${car.needCar && car.carBooked ? 'checked' : ''}> 已约车</label>
+          <label>上车时间 <input class="r-pickupt" type="text" inputmode="numeric" maxlength="5" value="${esc(car.pickupTime || '')}" placeholder="如 11:00"></label>
+          <label>上车地点 <input class="r-pickupa" type="text" value="${esc(car.pickupAddr || '')}" placeholder="如 白云机场T2"></label>
+          <label>下车地点 <input class="r-dropoffa" type="text" value="${esc(car.dropoffAddr || '')}"></label>
+        </div>
+        <label>车辆信息（司机/车牌，可留空） <input class="r-carinfo" type="text" value="${esc(car.carInfo || '')}"></label>
+      </div>
+    </div>`;
+  }).join('');
+  box.querySelectorAll('.seg-edit').forEach(row => {
+    const nc = row.querySelector('.r-needcar');
+    if (nc) nc.onchange = () => row.querySelector('.car-extra').classList.toggle('hidden', !nc.checked);
+  });
   box.querySelectorAll('.r-segdel').forEach(b => b.onclick = () => {
     const rows = collectRegSegs(box);
     rows.splice(Number(b.closest('.seg-edit').dataset.i), 1);
@@ -893,6 +985,8 @@ function collectRegSegs(box) {
   return Array.from(box.querySelectorAll('.seg-edit')).map(row => {
     const no = row.querySelector('.r-no').value.trim();
     const isFlight = /^[A-Z0-9]{2}\d/i.test(no.replace(/\(.*\)/, ''));
+    const nc = row.querySelector('.r-needcar');
+    const on = nc && nc.checked;
     return {
       flightNo: isFlight ? no : '',
       trainNo: isFlight ? '' : no,
@@ -903,7 +997,15 @@ function collectRegSegs(box) {
       arrStation: row.querySelector('.r-arrst').value.trim(),
       arrTime: row.querySelector('.r-arrt').value.trim(),
       seat: row.querySelector('.r-seat').value.trim(),
-      date: row.querySelector('.r-date') ? row.querySelector('.r-date').value.trim() : ''
+      date: row.querySelector('.r-date') ? row.querySelector('.r-date').value.trim() : '',
+      // 段级约车：每段独立的约车状态与用车信息
+      needCar: on ? 1 : 0,
+      carBooked: on && row.querySelector('.r-booked').checked ? 1 : 0,
+      carType: on ? row.querySelector('.r-cartype').value : '',
+      pickupTime: on ? row.querySelector('.r-pickupt').value.trim() : '',
+      pickupAddr: on ? row.querySelector('.r-pickupa').value.trim() : '',
+      dropoffAddr: on ? row.querySelector('.r-dropoffa').value.trim() : '',
+      carInfo: on ? row.querySelector('.r-carinfo').value.trim() : ''
     };
   });
 }
@@ -945,19 +1047,11 @@ function renderParsed(segments, execName, rawText, learned, carSpeech, execSpeec
     renderRegSegs(segsBox, rows);
   };
 
-  // 纯约车文本（无航班/车次）：自动勾选需约车并填入临时用车信息
-  const needcar = f.querySelector('.f-needcar');
-  const carExtra = f.querySelector('.car-extra');
-  const isCarOnly = segments.length === 1 && segments[0].type === 'car';
-  if (isCarOnly) {
-    needcar.checked = true;
-    f.querySelector('.f-cartype').value = '临时';
-    f.querySelector('.f-pickupt').value = segments[0].depTime || '';
-    f.querySelector('.f-pickupa').value = segments[0].depCity || '';
-    f.querySelector('.f-dropoffa').value = segments[0].arrCity || '';
+  // 纯约车文本（无航班/车次）：首段自动勾选「此段需约车」并填入临时用车信息
+  if (segments.length === 1 && segments[0].type === 'car') {
+    segs[0]._car = { needCar: 1, carBooked: 0, carType: '临时', pickupTime: segments[0].depTime || '', pickupAddr: segments[0].depCity || '', dropoffAddr: segments[0].arrCity || '', carInfo: '' };
+    renderRegSegs(segsBox, segs);
   }
-  const syncCar = () => { carExtra.classList.toggle('hidden', !needcar.checked); };
-  needcar.onchange = syncCar; syncCar();
 
   // 话术生成（登记时直接生成，可编辑；改动会随保存一并写入行程和解析记忆）
   const speechOut = f.querySelector('.f-speech-out');
@@ -989,12 +1083,6 @@ function renderParsed(segments, execName, rawText, learned, carSpeech, execSpeec
       execId: sel.value, date: mainDate,
       segments: savedSegs,
       status: 'active',
-      needCar: needcar.checked ? 1 : 0,
-      carType: needcar.checked ? f.querySelector('.f-cartype').value : '',
-      pickupTime: needcar.checked ? f.querySelector('.f-pickupt').value : '',
-      pickupAddr: needcar.checked ? f.querySelector('.f-pickupa').value.trim() : '',
-      dropoffAddr: needcar.checked ? f.querySelector('.f-dropoffa').value.trim() : '',
-      carInfo: needcar.checked ? f.querySelector('.f-carinfo').value.trim() : '',
       rawText: rawText || ''
     };
     // 人工编辑过的话术一并保存
@@ -1065,7 +1153,7 @@ function hisFilter() {
   if (onlyCar) list = list.filter(t => t.needCar);
   if (kw) {
     const hay = t => [t.no, t.depCity, t.arrCity, t.carInfo, t.pickupAddr, t.dropoffAddr, t.remark,
-      ...segsOf(t).map(s => [s.flightNo, s.trainNo, s.depCity, s.depStation, s.arrCity, s.arrStation])].join('|').toLowerCase();
+      ...segsOf(t).map(s => [s.flightNo, s.trainNo, s.depCity, s.depStation, s.arrCity, s.arrStation, s.carInfo, s.pickupAddr, s.dropoffAddr])].join('|').toLowerCase();
     list = list.filter(t => hay(t).includes(kw));
   }
   return list.sort((a, b) => tripKey(b).localeCompare(tripKey(a)));
@@ -1113,11 +1201,7 @@ $('#btn-his-export').onclick = () => {
     return {
       '日期': t.date, '星期': weekdayOf(t.date), '高管': e.name || '', '职务': e.title || '',
       '行程': segs,
-      '需约车': t.needCar ? '是' : '否',
-      '约车状态': t.needCar ? (t.carBooked ? '已约车' : '未约车') : '—',
-      '车型': t.carType || '', '上车时间': t.pickupTime || '',
-      '上车地点': t.pickupAddr || '', '下车地点': t.dropoffAddr || '',
-      '车辆/司机': t.carInfo || '',
+      '约车明细': carTagsText(t),   // 按段独立：如 "12/08 已约车·送机/站；12/09 未约车·接机/站"
       '行程状态': statusText(t)
     };
   });

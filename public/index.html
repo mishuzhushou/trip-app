@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>行程助手</title>
-  <link rel="stylesheet" href="style.css?v=20261207b">
+  <link rel="stylesheet" href="style.css?v=20261207c">
 </head>
 <body>
   <!-- 登录 -->
@@ -87,16 +87,7 @@
           <label>日期 <input class="f-date" type="date"></label>
           <div class="segs"></div>
           <button class="btn-addseg ghost small">＋ 添加行程段</button>
-          <label class="chk"><input class="f-needcar" type="checkbox" checked> 需要约车</label>
-          <div class="car-extra">
-            <div class="grid2">
-              <label>车型 <select class="f-cartype"><option>送机/站</option><option>接机/站</option><option>临时</option></select></label>
-              <label>上车时间 <input class="f-pickupt" type="text" inputmode="numeric" maxlength="5" placeholder="如 11:00"></label>
-              <label>上车地点 <input class="f-pickupa" type="text" placeholder="如 白云机场T2"></label>
-              <label>下车地点 <input class="f-dropoffa" type="text"></label>
-            </div>
-            <label>车辆信息（司机/车牌，可留空） <input class="f-carinfo" type="text"></label>
-          </div>
+          <p class="muted small" style="margin:4px 0">约车需求按行程段独立设置：在每个行程段里勾选「此段需约车」，跨天往返的送机/接机会各自独立约车和提醒。</p>
           <label class="lbl">高管电话（约车话术用；补充或修改后保存，会自动同步到高管档案）</label>
           <input class="f-exphone" type="tel" placeholder="如 13800000000">
           <label class="lbl">话术生成（按上面填写内容自动生成，可修改后复制）</label>
@@ -242,16 +233,7 @@
       <p class="muted small" id="tm-change-hint" style="margin:6px 0">改签流程：先选「改签」状态，再点下方按钮重新识别新订票信息，确认后新行程直接顶替本条（原约车确认自动失效）。</p>
       <button id="tm-reenter" class="primary small hidden" style="margin-top:6px">✏️ 重新录入行程（替换本行程）</button>
       <label class="lbl">约车需求</label>
-      <div class="grid2">
-        <label class="chk" style="margin:0"><input id="tm-needcar" type="checkbox"> 需要约车</label>
-        <label class="chk" style="margin:0"><input id="tm-carbooked" type="checkbox"> 确认已约车</label>
-        <label>车型 <select id="tm-cartype"><option value=""></option><option>送机/站</option><option>接机/站</option><option>临时</option></select></label>
-        <label>上车时间 <input id="tm-pickupt" type="text" inputmode="numeric" maxlength="5" placeholder="如 11:00"></label>
-        <label>上车地点 <input id="tm-pickupa" type="text"></label>
-        <label>下车地点 <input id="tm-dropoffa" type="text"></label>
-      </div>
-      <label>车辆信息（司机/车牌） <input id="tm-carinfo" type="text"></label>
-      <p class="muted small" id="tm-remind-hint" style="margin:6px 0"></p>
+      <p class="muted small" style="margin:6px 0">约车需求按行程段独立设置：在上方每个行程段里勾选「此段需约车」，跨天往返的送机/接机会各自独立约车和提醒。</p>
       <label class="lbl">话术生成</label>
       <div class="row" style="margin-bottom:6px">
         <button id="tm-speech-car" class="ghost small" style="flex:1">🚗 约车话术</button>
@@ -270,6 +252,6 @@
 
   <div id="toast" class="toast hidden"></div>
   <script src="vendor/xlsx.full.min.js?v=20261116c"></script>
-  <script src="app.js?v=20261207b"></script>
+  <script src="app.js?v=20261207c"></script>
 </body>
 </html>
