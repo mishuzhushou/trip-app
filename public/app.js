@@ -496,6 +496,7 @@ function renderSegs(segs) {
         <label>到达时间 <input class="s-arrt" type="text" value="${esc(s.arrTime || '')}" maxlength="5" placeholder="18:11"></label>
       </div>
       <label class="chk seg-car"><input class="s-needcar" type="checkbox" ${car.needCar ? 'checked' : ''}> 此段需约车</label>
+      <button type="button" class="ghost small s-makespeech" data-seg="${i}" style="margin:2px 0 4px">🚗 生成此段约车话术</button>
       <div class="car-extra ${car.needCar ? '' : 'hidden'}">
         <div class="grid2">
           <label>车型 <select class="s-cartype">${CAR_TYPES.map(v => `<option ${v === (car.carType || '') ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
@@ -511,6 +512,12 @@ function renderSegs(segs) {
   box.querySelectorAll('.seg-edit').forEach(row => {
     const nc = row.querySelector('.s-needcar');
     if (nc) nc.onchange = () => row.querySelector('.car-extra').classList.toggle('hidden', !nc.checked);
+  });
+  // 段内按钮：点哪段就按哪段生成约车话术（解决多段行程只能生成第一段的问题）
+  box.querySelectorAll('.s-makespeech').forEach(b => b.onclick = () => {
+    const i = Number(b.dataset.seg);
+    showSpeech(buildSpeech('car', i), 'car');
+    toast('已按第 ' + (i + 1) + ' 段生成约车话术，可直接修改后复制');
   });
   box.querySelectorAll('.seg-del').forEach(b => b.onclick = () => {
     const rows = collectSegs();
@@ -654,17 +661,17 @@ function driverSpeechText(cb, baseDateStr) {
 }
 
 // 登记表单版话术生成：按表单当前填写内容（高管/日期/行程段/车型/时间地点）实时生成
-function regBuildSpeech(f, kind) {
+function regBuildSpeech(f, kind, segIndex) {
   const exec = EXEC_CACHE.find(x => x.id === f.querySelector('.f-exec').value) || {};
   const date = f.querySelector('.f-date').value;
-  const segs = collectRegSegs(f.querySelector('.segs')).map(r => {
+  const rows0 = collectRegSegs(f.querySelector('.segs'));
+  const segs = rows0.map(r => {
     const d = r.date || date;
     return Object.assign({}, r, { date: d, weekday: weekdayOf(d) });
   });
   if (kind === 'car') {
-    // 约车话术按段生成：取第一个勾选「此段需约车」的段（跨天往返的送机/接机各自生成）
-    const rows = collectRegSegs(f.querySelector('.segs'));
-    const r0 = rows.find(r => r.needCar);
+    // 约车话术按段生成：点某段的「生成此段话术」时传 segIndex 用该段；未指定时取第一个需约车段（兼容旧习惯）
+    const r0 = (Number.isInteger(segIndex) && rows0[segIndex]) ? rows0[segIndex] : rows0.find(r => r.needCar);
     if (!r0) return '请先在行程段中勾选「此段需约车」，再生成约车话术';
     const d0 = r0.date || date;
     const seg = Object.assign({}, r0, { date: d0, weekday: weekdayOf(d0) });
@@ -691,13 +698,13 @@ function regBuildSpeech(f, kind) {
   return execSpeechText({ execName: exec.name || '', title: exec.title || '', date, segments: segs });
 }
 
-function buildSpeech(kind) {  const exec = EXEC_CACHE.find(x => x.id === $tm('#tm-exec').value) || {};
+function buildSpeech(kind, segIndex) {  const exec = EXEC_CACHE.find(x => x.id === $tm('#tm-exec').value) || {};
   const date = $tm('#tm-date').value;
-  const segs = collectSegs();
+  const rows = collectSegs();
+  const segs = rows;
   if (kind === 'car') {
-    // 约车话术按段生成：取第一个勾选「此段需约车」的段（跨天往返的送机/接机各自生成）
-    const rows = collectSegs();
-    const r0 = rows.find(r => r.needCar);
+    // 约车话术按段生成：点某段的「生成此段话术」时传 segIndex 用该段；未指定时取第一个需约车段（兼容旧习惯）
+    const r0 = (Number.isInteger(segIndex) && rows[segIndex]) ? rows[segIndex] : rows.find(r => r.needCar);
     if (!r0) return '此行程没有勾选需约车的行程段，请在行程段中勾选「此段需约车」';
     const d0 = r0.date || date;
     const seg = Object.assign({}, r0, { date: d0, weekday: weekdayOf(d0) });
@@ -959,6 +966,7 @@ function renderRegSegs(box, segs) {
         <label>到达时间 <input class="r-arrt" type="text" value="${esc(s.arrTime || '')}" maxlength="5" placeholder="18:11"></label>
       </div>
       <label class="chk seg-car"><input class="r-needcar" type="checkbox" ${car.needCar ? 'checked' : ''}> 此段需约车</label>
+      <button type="button" class="ghost small r-makespeech" data-seg="${i}" style="margin:2px 0 4px">🚗 生成此段约车话术</button>
       <div class="car-extra ${car.needCar ? '' : 'hidden'}">
         <div class="grid2">
           <label>车型 <select class="r-cartype">${CAR_TYPES.map(v => `<option ${v === (car.carType || '') ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
@@ -1063,6 +1071,14 @@ function renderParsed(segments, execName, rawText, learned, carSpeech, execSpeec
   if (regSavedSpeech) { speechText.value = regSavedSpeech; speechOut.classList.remove('hidden'); }
   f.querySelector('.f-speech-car').onclick = () => showRegSpeech(regBuildSpeech(f, 'car'), 'car');
   f.querySelector('.f-speech-exec').onclick = () => showRegSpeech(regBuildSpeech(f, 'exec'), 'exec');
+  // 段内按钮：点哪段就按哪段生成约车话术（事件委托，段增删重渲染后仍有效）
+  segsBox.addEventListener('click', e => {
+    const b = e.target.closest('.r-makespeech');
+    if (!b) return;
+    const i = Number(b.dataset.seg);
+    showRegSpeech(regBuildSpeech(f, 'car', i), 'car');
+    toast('已按第 ' + (i + 1) + ' 段生成约车话术，可直接修改后复制');
+  });
   f.querySelector('.f-speech-copy').onclick = () => {
     speechText.select();
     navigator.clipboard ? navigator.clipboard.writeText(speechText.value).then(() => toast('已复制')) : document.execCommand('copy');
