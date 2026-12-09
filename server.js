@@ -669,6 +669,7 @@ app.get('/api/health', (req, res) => {
     hook: db.settings.weworkHook ? 'ready' : 'not-configured',
     wecom: wecom.hasCred() ? 'ready' : 'not-configured',
     ocr: ocr.hasCred() ? 'ready' : 'not-configured',
+    parseRules: MEMORY_VERSION,   // 线上解析规则/记忆版本（升级后据此确认是否已生效）
     parserCheck: { segments: selfTest.segments.length, trains: selfTest.segments.map(s => s.trainNo || s.flightNo) }
   });
 });
