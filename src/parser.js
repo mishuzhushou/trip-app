@@ -10,7 +10,7 @@ const FLIGHT_RE = /(?<![A-Z])[A-Z]{2}\d{3,4}(?!\d)/;
 const TIME_RE = /\d{1,2}[:：]\d{2}/;
 // 共享航班"实际乘坐/实际承运/实承"后面的航班号 = 实际承运航班
 const OP_FLIGHT_RE = /实际(?:乘坐|承运)[:：]?\s*([A-Z]{2}\d{3,4})|实承[:：]?\s*([A-Z]{2}\d{3,4})/;
-const STATION_STOP = /(身份证|购票成功|经停|检票口|取票号|换座|积分|会员|更新|酒店|民宿|汽车票|机票|明天|今天|待出票|出票|已出|订单|客服|更多|电子乘车码|改签|退票|费用|乘机人|联系人|保险|备注|申请单|查看|旅行|商务|服务|航空|航班|票号|平台|起飞|降落|到达|出发|落地|登机|候机|值机|航站|里程|行李|退改|温馨提示|尊敬的|旅客|乘坐|请您|祝您|行程|到达站|出发站|预订|购票|购买|您好|先生|女士|通知|详情|站台|车厢|报销|凭证|电子客票|开车|终到|返程|以下|具体|餐食|经济舱|公务舱|头等|准点|机型|空客|波音|系列|折扣|分享|登机口|机上|随行|全日空|国航|东航|南航|海航|川航|厦航|深航|山航|吉祥|春秋|联合航空|汉莎|达美|美联航|国泰|港龙|澳洲航空|[一-龥]总|^周[一二三四五六日天]$)/;
+const STATION_STOP = /(身份证|购票成功|经停|检票口|取票号|换座|积分|会员|更新|酒店|民宿|汽车票|机票|明天|今天|待出票|出票|已出|订单|客服|更多|电子乘车码|改签|退票|费用|乘机人|联系人|保险|备注|申请单|查看|旅行|商务|服务|航空|航班|票号|平台|起飞|降落|到达|出发|落地|登机|候机|值机|航站|里程|行李|退改|温馨提示|尊敬的|旅客|乘坐|请您|祝您|行程|到达站|出发站|预订|购票|购买|您好|先生|女士|通知|详情|站台|车厢|报销|凭证|电子客票|开车|终到|返程|以下|具体|餐食|经济舱|公务舱|头等|准点|机型|空客|波音|系列|折扣|分享|登机口|机上|随行|全日空|国航|东航|南航|海航|川航|厦航|深航|山航|吉祥|春秋|联合航空|汉莎|达美|美联航|国泰|港龙|澳洲航空|二等座|一等座|商务座|特等座|硬座|软座|卧铺|硬卧|软卧|动卧|超级经济舱|[一-龥]总|^周[一二三四五六日天]$)/;
 
 // 常见城市前缀：用于把"石家庄正定T2"还原为"正定T2"
 const CITY_PREFIX = ['石家庄', '哈尔滨', '乌鲁木齐', '呼和浩特', '鄂尔多斯', '包头', '南宁', '银川', '西宁',
@@ -377,9 +377,27 @@ function parseLine(rawLine) {
   if (seg.type === 'train') {
     const seatM = line.match(/((?:二等|一等|商务|特等|高级?|动卧|硬|软)?座?\s*[（(]?\s*\d{1,2}\s*车\s*厢?\s*[,，]?\s*[0-9A-Za-z]{1,4}\s*号?|无座)/);
     if (seatM) seg.seat = seatM[0].replace(/\s/g, '').replace(/[,，]/g, '').replace(/[（）()]/g, '');
+    // 只写席别不写车厢（如"二等座"）：直接取席别
+    if (!seg.seat) {
+      const c = line.match(/(二等座|一等座|商务座|特等座|无座|硬座|软座|硬卧|软卧|动卧)/);
+      if (c) seg.seat = c[1];
+    }
   } else {
     const seatM = line.match(/(?:座位|seat)[^0-9A-Za-z]{0,4}([0-9]{1,2}[A-Fa-f]|[A-Fa-f]\d{1,2})/);
     if (seatM) seg.seat = seatM[1].toUpperCase();
+    // 机票短信常见"（经济舱，费用xxx）"：直接取舱位
+    if (!seg.seat) {
+      const cabin = line.match(/(超级经济舱|经济舱|公务舱|头等舱|商务舱)/);
+      if (cabin) seg.seat = cabin[1];
+    }
+  }
+
+  // 时间范围版式（如南航短信"12月10日 09:15-11:30，广州白云T2-南京禄口T1"）：
+  // 第一个时间是出发、第二个是到达。protecTimeRange 已把短横线转成"至"，这里直接取一对。
+  const rangeM = line.match(/(\d{1,2}[:：]\d{2})\s*[至到]\s*(\d{1,2}[:：]\d{2})/);
+  if (rangeM) {
+    seg.depTime = U.normalizeTime(rangeM[1]);
+    seg.arrTime = U.normalizeTime(rangeM[2]);
   }
 
   let body = cleanBody(line);
@@ -388,8 +406,9 @@ function parseLine(rawLine) {
   if (parts.length >= 2) {
     const left = sideInfo(parts.slice(0, parts.length - 1).join(' '));
     const right = sideInfo(parts[parts.length - 1]);
-    if (left.time) seg.depTime = left.time;
-    if (right.time) seg.arrTime = right.time;
+    // 时间范围（09:15-11:30）已经给出更可靠的起讫时间，不再被单侧时间覆盖
+    if (left.time && !seg.depTime) seg.depTime = left.time;
+    if (right.time && !seg.arrTime) seg.arrTime = right.time;
     if (left.place) { const s = splitStation(left.place); seg.depCity = s.city; seg.depStation = s.station; }
     if (right.place) { const s = splitStation(right.place); seg.arrCity = s.city; seg.arrStation = s.station; }
   }
@@ -445,6 +464,8 @@ function parseLine(rawLine) {
 // 清洗掉日期/车次/航班号/座位/星期/长数字等噪声
 function cleanBody(line) {
   return (line || '')
+    // 费用/票价/总价等金额串（如"费用784-50371142"）：整段清掉，否则残留的短横线会把起讫地拆错
+    .replace(/(?:费用|票价|总价|合计|金额|含税|订单金额)\s*[:：]?\s*[¥￥]?\s*\d[\d,.\-—–~]*/g, ' ')
     .replace(/[一-龥]{2,4}\s*[（(]\s*证件号码[：:]?\s*\d{0,}\s*[）)]?/g, ' ')
     .replace(/【[^】]*】/g, ' ')
     .replace(/\d{5,}/g, ' ')
@@ -466,20 +487,43 @@ function pickPair(ps) {
   return a === b ? [a, null] : [a, b];
 }
 
+// 起讫对的一侧只含一个地点时与 bestPlace 等价；含多个时取"第一个"，
+// 例如左半段"广州白云T2 南京禄口T1"（费用串被清掉后仍连在一起）必须取广州白云T2，不能取最后一个
+function firstPlace(s) {
+  const tokens = (s.match(/[一-龥]{2,10}(?:T\d+|机场|站)?|T\d+/g) || []).map(clean).map(stripLeadVerb).filter(isStationToken);
+  if (!tokens.length) return '';
+  const suff = tokens.filter(t => /(T\d+|机场|站)$/.test(t));
+  return suff.length ? suff[0] : tokens[0];
+}
 function sideInfo(side) {
   const tm = side.match(/\d{1,2}[:：]\d{2}/);
-  const place = pickPlace(side.replace(/\d{1,2}[:：]\d{2}/g, ' '));
+  const place = firstPlace(side.replace(/\d{1,2}[:：]\d{2}/g, ' '));
   return { time: tm ? U.normalizeTime(tm[0]) : '', place };
 }
 
 // "石家庄正定T2" -> {city:'正定', station:'T2'}；"石家庄站" -> {city:'石家庄', station:'站'}
 function splitStation(s) {
   if (!s) return { city: '', station: '' };
-  let m = s.match(/^(.*?)(T\d+)$/);
-  if (m) return { city: trimCity(m[1]), station: m[2].toUpperCase() };
-  m = s.match(/^(.*?)(机场|站)$/);
-  if (m) return { city: trimCity(m[1]), station: m[2] };
-  return { city: trimCity(s), station: '' };
+  const raw = String(s).trim();
+  let head = raw, tail = '';
+  let m = raw.match(/^(.*?)(T\d+)$/);
+  if (m) { head = m[1]; tail = m[2].toUpperCase(); }
+  else {
+    m = raw.match(/^(.*?)(机场|站)$/);
+    if (m) { head = m[1]; tail = m[2]; }
+  }
+  if (tail) {
+    // "南京禄口T1" -> 南京 / 禄口T1；"广州白云机场" -> 广州 / 白云机场；"广州南站" -> 广州 / 南站
+    // 城市名之后必须还有站名内容才拆（"白云T2""广州南"这类已去前缀/本身就是站名的不受影响）
+    const need = tail === '站' ? 1 : 2;
+    for (const c of CITY_PREFIX) {
+      if (head.length > c.length && head.indexOf(c) === 0 && head.length - c.length >= need) {
+        return { city: c, station: head.slice(c.length).replace(/(国际)?机场$/, '') + tail };
+      }
+    }
+    return { city: trimCity(head), station: tail };
+  }
+  return { city: trimCity(raw), station: '' };
 }
 
 // 去掉城市前缀与"机场"后缀，让话术显示"萧山T4 / 宝安T3 / 广州南"
