@@ -53,8 +53,98 @@ function findTrain(line) {
   return null;
 }
 
+// 12306「购票成功」订单通知/截图专用解析。
+// 版式特征：多张票按「1程/2程…」分块，每块有 车次·历时 行（如 C7614·9分）、
+// 一行含两个时间（09:32 … 09:41）、紧随一行含两个站名（顺德 广州南）。
+// 通用逐行解析会把顶部摘要句、取票号 D4146… 误判成车次，故此类文本优先走本函数。
+function parsePurchaseNotice(lines) {
+  const isNotice = lines.some(l => /购票成功|取票号|电子乘车码/.test(l))
+    && lines.some(l => /[GCDKTZ]\d{1,4}\s*[·•\-]\s*\d+\s*分/.test(l));
+  if (!isNotice) return null;
+
+  // 定位每个「N程」块的起止
+  const marks = [];
+  for (let i = 0; i < lines.length; i++) if (/^\d+\s*程(?![一-龥])/.test(lines[i])) marks.push(i);
+  if (!marks.length) return null;
+  const segs = [];
+
+  for (let k = 0; k < marks.length; k++) {
+    const start = marks[k];
+    const end = k + 1 < marks.length ? marks[k + 1] : lines.length;
+    const block = lines.slice(start, end);
+
+    // 车次：优先「车次·X分」行；其次块内首个真车次（排除取票号 D414604135 这类长数字）
+    let trainNo = '';
+    for (const l of block) {
+      const m = l.match(/([GCDKTZ]\d{1,4})\s*[·•\-]\s*\d+\s*分/);
+      if (m) { trainNo = m[1]; break; }
+    }
+    if (!trainNo) {
+      for (const l of block) {
+        const t = findTrain(l.replace(/[A-Z]\d{6,}/g, ' ')); // 去掉取票号长串
+        if (t) { trainNo = t.no; break; }
+      }
+    }
+    if (!trainNo) continue;
+
+    const seg = blankSeg();
+    seg.trainNo = trainNo; seg.type = 'train';
+
+    // 时间：块内含两个 HH:MM 的行（左右各一），取前两个
+    let timeRow = -1;
+    for (let j = start; j < end; j++) {
+      if ((lines[j].match(/\d{1,2}[:：]\d{2}/g) || []).length >= 2) { timeRow = j; break; }
+    }
+    if (timeRow >= 0) {
+      const ts = lines[timeRow].match(/\d{1,2}[:：]\d{2}/g);
+      seg.depTime = U.normalizeTime(ts[0]);
+      seg.arrTime = U.normalizeTime(ts[1]);
+      // 站名：时间行之后最近的一行，取其中的站名 token（按出现顺序，左=出发右=到达）
+      for (let j = timeRow + 1; j < end; j++) {
+        const ps = pickTokens(lines[j]).filter(t => !/身份证|二等座|一等座|商务座|购票成功|候车|检票/.test(t));
+        if (ps.length >= 2) {
+          const a = splitStation(ps[0]), b = splitStation(ps[1]);
+          seg.depCity = a.city; seg.depStation = a.station;
+          seg.arrCity = b.city; seg.arrStation = b.station;
+          break;
+        }
+      }
+      // 站名行缺失时回退到时间行本身抓
+      if (!seg.depCity) {
+        const ps = pickTokens(lines[timeRow]).filter(t => !/周[一二三四五六日天]/.test(t));
+        if (ps.length >= 2) {
+          const a = splitStation(ps[0]), b = splitStation(ps[1]);
+          seg.depCity = a.city; seg.arrCity = b.city;
+        }
+      }
+    }
+
+    // 日期：块内或全局首个日期
+    for (let j = start; j < end; j++) {
+      const dm = lines[j].match(/\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}月\d{1,2}日?/);
+      if (dm) { seg.date = U.normalizeDate(dm[0]); break; }
+    }
+    if (!seg.date) seg.date = firstDateAnywhere(lines);
+    if (seg.date) seg.weekday = U.weekdayOf(seg.date);
+
+    // 座位：块内首个「X车厢Y号」
+    for (const l of block) {
+      const sm = l.match(/(\d{1,2}\s*车\s*厢?\s*[,，]?\s*[0-9A-Za-z]{1,4}\s*号?)/);
+      if (sm) { seg.seat = sm[1].replace(/\s/g, '').replace(/[,，]/g, ''); break; }
+    }
+    segs.push(seg);
+  }
+  return segs.length ? segs : null;
+}
+
 function parse(text) {
   const lines = stripStatusBar(String(text || '').split(/[\n\r]+/).map(s => s.trim()).filter(Boolean));
+  // 12306「购票成功」多程票：优先走专用解析，避免摘要句/取票号被误判成行程
+  const notice = parsePurchaseNotice(lines);
+  if (notice) {
+    notice.sort((a, b) => ((a.date || '') + (a.depTime || '')).localeCompare((b.date || '') + (b.depTime || '')));
+    return notice;
+  }
   const inline = [];
   lines.forEach((l, i) => {
     if (TIME_RE.test(l) && (FLIGHT_RE.test(l) || !!findTrain(l))) {
