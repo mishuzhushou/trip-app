@@ -493,7 +493,7 @@ function renderSegs(segs) {
         <label>出发时间 <input class="s-dept" type="text" value="${esc(s.depTime || '')}" maxlength="5" placeholder="14:09"></label>
         <label>到达地 <input class="s-arr" type="text" value="${esc(s.arrCity || '')}"></label>
         <label>航站楼/车站 <input class="s-arrst" type="text" value="${esc(s.arrStation || '')}"></label>
-        <label>到达时间 <input class="s-arrt" type="text" value="${esc(s.arrTime || '')}" maxlength="5" placeholder="18:11"></label>
+        <label>到达时间 <input class="s-arrt" type="text" value="${esc(s.arrTime || '')}" maxlength="12" placeholder="18:11" title="跨天到达可写成 01:30(+1)"></label>
       </div>
       <label class="chk seg-car"><input class="s-needcar" type="checkbox" ${car.needCar ? 'checked' : ''}> 此段需约车</label>
       <button type="button" class="ghost small s-makespeech" data-seg="${i}" style="margin:2px 0 4px">🚗 生成此段约车话术</button>
@@ -963,7 +963,7 @@ function renderRegSegs(box, segs) {
         <label>出发时间 <input class="r-dept" type="text" value="${esc(s.depTime || '')}" maxlength="5" placeholder="14:09"></label>
         <label>到达地 <input class="r-arr" type="text" value="${esc(s.arrCity || '')}"></label>
         <label>航站楼/车站 <input class="r-arrst" type="text" value="${esc(s.arrStation || '')}"></label>
-        <label>到达时间 <input class="r-arrt" type="text" value="${esc(s.arrTime || '')}" maxlength="5" placeholder="18:11"></label>
+        <label>到达时间 <input class="r-arrt" type="text" value="${esc(s.arrTime || '')}" maxlength="12" placeholder="18:11" title="跨天到达可写成 01:30(+1)"></label>
       </div>
       <label class="chk seg-car"><input class="r-needcar" type="checkbox" ${car.needCar ? 'checked' : ''}> 此段需约车</label>
       <button type="button" class="ghost small r-makespeech" data-seg="${i}" style="margin:2px 0 4px">🚗 生成此段约车话术</button>

@@ -510,11 +510,17 @@ function lookStation(lines, i, dir) {
 }
 
 // 保护"10:10-12:30"这类时间段，防止"10-12"被当成 10月12日
+// 同时保留到达时间后面紧跟的跨天标记 (+)/(+1)，供后续识别
 function protectTimeRange(line) {
   return String(line || '').replace(
-    /(\d{1,2}[:：]\d{2})\s*[-—–~～至到]\s*(\d{1,2}[:：]\d{2})/g,
-    '$1至$2'
+    /(\d{1,2}[:：]\d{2})\s*[-—–~～至到]\s*(\d{1,2}[:：]\d{2})(\s*[\(（]?\s*\+\s*\d?\s*\)）?|\s*次日|\s*隔天)?/g,
+    '$1至$2$3'
   );
+}
+
+// 判断时间片段是否带"次日/+N"跨天标记：(+)、(+1)、（+1）、+1、次日、隔天
+function hasNextDayMark(tail) {
+  return /[（(]\s*\+\s*\d?\s*[)）]|\+\s*\d|次日|隔天/.test(String(tail || ''));
 }
 
 // 单行解析：支持 "日期，航班/车次，出发地站点(时间)→到达地站点(时间)"、
@@ -560,11 +566,13 @@ function parseLine(rawLine) {
   }
 
   // 时间范围版式（如南航短信"12月10日 09:15-11:30，广州白云T2-南京禄口T1"）：
-  // 第一个时间是出发、第二个是到达。protecTimeRange 已把短横线转成"至"，这里直接取一对。
-  const rangeM = line.match(/(\d{1,2}[:：]\d{2})\s*[至到]\s*(\d{1,2}[:：]\d{2})/);
+  // 第一个时间是出发、第二个是到达。protectTimeRange 已把短横线转成"至"，这里直接取一对。
+  // 到达时间后若带 (+)/(+1)/次日/隔天，标记为到达时间后缀 (+1)。
+  const rangeM = line.match(/(\d{1,2}[:：]\d{2})\s*[至到]\s*(\d{1,2}[:：]\d{2})(\s*[（(]?\s*\+\s*\d?\s*[)）]?|\s*次日|\s*隔天)?/);
   if (rangeM) {
     seg.depTime = U.normalizeTime(rangeM[1]);
     seg.arrTime = U.normalizeTime(rangeM[2]);
+    if (rangeM[3] && hasNextDayMark(rangeM[3])) seg.arrTime += '(+1)';
   }
 
   let body = cleanBody(line);
@@ -622,6 +630,12 @@ function parseLine(rawLine) {
         if (b.city) { seg.arrCity = b.city; seg.arrStation = b.station; }
       }
     }
+  }
+
+  // 统一兜底：到达时间还没带跨天后缀、但整行出现 (+)/次日/隔天 标记时补上 (+1)，
+  // 覆盖起飞/抵达、箭头、无箭头等 rangeM 未命中的版式。
+  if (seg.arrTime && !/\(\s*\+\s*\d?\s*\)$/.test(seg.arrTime) && hasNextDayMark(line)) {
+    seg.arrTime = U.normalizeTime(seg.arrTime) + '(+1)';
   }
 
   if (!seg.flightNo && !seg.trainNo && !seg.depTime && !seg.depCity) return null; // 非行程行
