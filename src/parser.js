@@ -261,7 +261,7 @@ function parseHandwritten(text, execName) {
   }
 
   if (!from || !to || !depTime) return null;
-  const dispArr = arrTime ? (nextDay ? arrTime + '(+1)' : arrTime) : '';
+  const dispArr = arrTime ? (nextDay ? '次日' + arrTime : arrTime) : '';
   return {
     seg: {
       date: date || '', weekday: date ? U.weekdayOf(date) : '', type: 'car',
@@ -567,12 +567,12 @@ function parseLine(rawLine) {
 
   // 时间范围版式（如南航短信"12月10日 09:15-11:30，广州白云T2-南京禄口T1"）：
   // 第一个时间是出发、第二个是到达。protectTimeRange 已把短横线转成"至"，这里直接取一对。
-  // 到达时间后若带 (+)/(+1)/次日/隔天，标记为到达时间后缀 (+1)。
+  // 到达时间后若带 (+)/(+1)/次日/隔天，到达时间写为"次日HH:MM"（比 (+1) 更直观）。
   const rangeM = line.match(/(\d{1,2}[:：]\d{2})\s*[至到]\s*(\d{1,2}[:：]\d{2})(\s*[（(]?\s*\+\s*\d?\s*[)）]?|\s*次日|\s*隔天)?/);
   if (rangeM) {
     seg.depTime = U.normalizeTime(rangeM[1]);
     seg.arrTime = U.normalizeTime(rangeM[2]);
-    if (rangeM[3] && hasNextDayMark(rangeM[3])) seg.arrTime += '(+1)';
+    if (rangeM[3] && hasNextDayMark(rangeM[3])) seg.arrTime = '次日' + seg.arrTime;
   }
 
   let body = cleanBody(line);
@@ -632,10 +632,10 @@ function parseLine(rawLine) {
     }
   }
 
-  // 统一兜底：到达时间还没带跨天后缀、但整行出现 (+)/次日/隔天 标记时补上 (+1)，
+  // 统一兜底：到达时间还没带"次日"前缀、但整行出现 (+)/次日/隔天 标记时写成"次日HH:MM"，
   // 覆盖起飞/抵达、箭头、无箭头等 rangeM 未命中的版式。
-  if (seg.arrTime && !/\(\s*\+\s*\d?\s*\)$/.test(seg.arrTime) && hasNextDayMark(line)) {
-    seg.arrTime = U.normalizeTime(seg.arrTime) + '(+1)';
+  if (seg.arrTime && !/^次日/.test(seg.arrTime) && hasNextDayMark(line)) {
+    seg.arrTime = '次日' + U.normalizeTime(seg.arrTime);
   }
 
   if (!seg.flightNo && !seg.trainNo && !seg.depTime && !seg.depCity) return null; // 非行程行

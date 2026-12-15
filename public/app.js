@@ -170,7 +170,7 @@ function weekdayOf(dateStr) {
 function segTextOf(s) {
   s = s || {};
   const dep = (s.depCity || '') + (s.depStation || '') + (s.depTime ? '(' + s.depTime + ')' : '');
-  const arr = (s.arrCity || '') + (s.arrStation || '') + (s.arrTime ? '(' + s.arrTime + ')' : '');
+  const arr = (s.arrCity || '') + (s.arrStation || '') + (s.arrTime ? '(' + dispArrTime(s.arrTime) + ')' : '');
   if (dep && arr) return dep + '→' + arr;
   return dep || arr || '';
 }
@@ -493,7 +493,7 @@ function renderSegs(segs) {
         <label>出发时间 <input class="s-dept" type="text" value="${esc(s.depTime || '')}" maxlength="5" placeholder="14:09"></label>
         <label>到达地 <input class="s-arr" type="text" value="${esc(s.arrCity || '')}"></label>
         <label>航站楼/车站 <input class="s-arrst" type="text" value="${esc(s.arrStation || '')}"></label>
-        <label>到达时间 <input class="s-arrt" type="text" value="${esc(s.arrTime || '')}" maxlength="12" placeholder="18:11" title="跨天到达可写成 01:30(+1)"></label>
+        <label>到达时间 <input class="s-arrt" type="text" value="${esc(dispArrTime(s.arrTime))}" maxlength="12" placeholder="18:11" title="次日到达写成 次日01:30"></label>
       </div>
       <label class="chk seg-car"><input class="s-needcar" type="checkbox" ${car.needCar ? 'checked' : ''}> 此段需约车</label>
       <button type="button" class="ghost small s-makespeech" data-seg="${i}" style="margin:2px 0 4px">🚗 生成此段约车话术</button>
@@ -539,7 +539,7 @@ function collectSegs() {
       depTime: row.querySelector('.s-dept').value.trim(),
       arrCity: row.querySelector('.s-arr').value.trim(),
       arrStation: row.querySelector('.s-arrst').value.trim(),
-      arrTime: row.querySelector('.s-arrt').value.trim(),
+      arrTime: dispArrTime(row.querySelector('.s-arrt').value.trim()),
       seat: row.querySelector('.s-seat').value.trim(),
       date: row.querySelector('.s-date') ? row.querySelector('.s-date').value.trim() : (TM ? TM.date : ''),
       weekday: '',
@@ -581,9 +581,19 @@ function titleOf(execName, storedTitle) {
   if (!t && n) t = n.charAt(0) + '总';
   return t || '领导';
 }
-// 时间段前缀：凌晨/上午/中午/下午/晚上
+// 到达时间统一显示：把 01:30(+1)/01:30（+1）/次日01:30/隔天01:30 统一显示为"次日01:30"；
+// 普通时间原样返回。解析器现在输出 次日HH:MM，此函数同时兼容旧的 (+1) 格式数据。
+function dispArrTime(t) {
+  const s = String(t || '').trim();
+  if (!s) return '';
+  const m = s.match(/(\d{1,2}:\d{2})/);
+  if (!m) return s;
+  const next = /次日|隔天|\(\s*\+\s*\d?\s*\)|（\s*\+\s*\d?\s*）|\+\s*\d/.test(s);
+  return (next ? '次日' : '') + m[1];
+}
+// 时间段前缀：凌晨/上午/中午/下午/晚上（兼容"次日01:30"带前缀的时间）
 function periodOf(t) {
-  const h = parseInt((t || '').split(':')[0], 10);
+  const h = parseInt(String(t || '').replace(/^\s*(次日|隔天)/, '').split(':')[0], 10);
   if (isNaN(h)) return '';
   if (h < 6) return '凌晨';
   if (h < 12) return '上午';
@@ -619,7 +629,7 @@ function execSpeechText(trip) {
     const md = m ? `${m}月${d}日` : '';
     const no = s.flightNo || s.trainNo || '';
     let line = `${md}${s.weekday || ''}，${no}，`;
-    line += `${s.depCity || ''}${s.depStation || ''}(${s.depTime || ''})→${s.arrCity || ''}${s.arrStation || ''}(${s.arrTime || ''})`;
+    line += `${s.depCity || ''}${s.depStation || ''}(${s.depTime || ''})→${s.arrCity || ''}${s.arrStation || ''}(${dispArrTime(s.arrTime)})`;
     if (s.seat) line += `，${s.seat}`;
     return line;
   });
@@ -678,7 +688,7 @@ function regBuildSpeech(f, kind, segIndex) {
     const type = r0.carType || '';
     const isPick = type.indexOf('接机') >= 0;
     // 未填上车时间兜底：送机 = 起飞前 2.5 小时；接机 = 落地时间
-    const flightTime = (isPick ? seg.arrTime : seg.depTime) || '';
+    const flightTime = (isPick ? dispArrTime(seg.arrTime) : seg.depTime) || '';
     let useTime = r0.pickupTime;
     if (!useTime && flightTime) useTime = isPick ? flightTime : minusMinutes(flightTime, 150);
     return driverSpeechText({
@@ -711,7 +721,7 @@ function buildSpeech(kind, segIndex) {  const exec = EXEC_CACHE.find(x => x.id =
     const type = r0.carType || '';
     const isPick = type.indexOf('接机') >= 0;
     // 未填用车时间兜底：送机 = 起飞前 2.5 小时；接机 = 落地时间
-    const flightTime = (isPick ? seg.arrTime : seg.depTime) || '';
+    const flightTime = (isPick ? dispArrTime(seg.arrTime) : seg.depTime) || '';
     let useTime = r0.pickupTime;
     if (!useTime && flightTime) useTime = isPick ? flightTime : minusMinutes(flightTime, 150);
     return driverSpeechText({
@@ -943,7 +953,7 @@ function normalizeParsedSeg(s) {
   else if (s.type === 'train') row.trainNo = s.trainNo || s.flightNo || '';
   row.depCity = s.depCity || ''; row.depStation = s.depStation || '';
   row.depTime = s.depTime || ''; row.arrCity = s.arrCity || '';
-  row.arrStation = s.arrStation || ''; row.arrTime = s.arrTime || '';
+  row.arrStation = s.arrStation || ''; row.arrTime = dispArrTime(s.arrTime);
   row.seat = s.seat || ''; row.date = s.date || ''; row.weekday = s.weekday || '';
   return row;
 }
@@ -963,7 +973,7 @@ function renderRegSegs(box, segs) {
         <label>出发时间 <input class="r-dept" type="text" value="${esc(s.depTime || '')}" maxlength="5" placeholder="14:09"></label>
         <label>到达地 <input class="r-arr" type="text" value="${esc(s.arrCity || '')}"></label>
         <label>航站楼/车站 <input class="r-arrst" type="text" value="${esc(s.arrStation || '')}"></label>
-        <label>到达时间 <input class="r-arrt" type="text" value="${esc(s.arrTime || '')}" maxlength="12" placeholder="18:11" title="跨天到达可写成 01:30(+1)"></label>
+        <label>到达时间 <input class="r-arrt" type="text" value="${esc(dispArrTime(s.arrTime))}" maxlength="12" placeholder="18:11" title="次日到达写成 次日01:30"></label>
       </div>
       <label class="chk seg-car"><input class="r-needcar" type="checkbox" ${car.needCar ? 'checked' : ''}> 此段需约车</label>
       <button type="button" class="ghost small r-makespeech" data-seg="${i}" style="margin:2px 0 4px">🚗 生成此段约车话术</button>
@@ -1003,7 +1013,7 @@ function collectRegSegs(box) {
       depTime: row.querySelector('.r-dept').value.trim(),
       arrCity: row.querySelector('.r-arr').value.trim(),
       arrStation: row.querySelector('.r-arrst').value.trim(),
-      arrTime: row.querySelector('.r-arrt').value.trim(),
+      arrTime: dispArrTime(row.querySelector('.r-arrt').value.trim()),
       seat: row.querySelector('.r-seat').value.trim(),
       date: row.querySelector('.r-date') ? row.querySelector('.r-date').value.trim() : '',
       // 段级约车：每段独立的约车状态与用车信息
@@ -1212,7 +1222,7 @@ $('#btn-his-export').onclick = () => {
       const no = s.flightNo || s.trainNo || '';
       const sd = segDateOf(s, t.date);
       const dtag = (sd && sd !== t.date) ? sd + ' ' : '';
-      return `${dtag}${no ? no + ' ' : ''}${(s.depCity || '') + (s.depStation || '')} ${s.depTime || ''} → ${(s.arrCity || '') + (s.arrStation || '')} ${s.arrTime || ''}${s.seat ? '（' + s.seat + '）' : ''}`;
+      return `${dtag}${no ? no + ' ' : ''}${(s.depCity || '') + (s.depStation || '')} ${s.depTime || ''} → ${(s.arrCity || '') + (s.arrStation || '')} ${dispArrTime(s.arrTime)}${s.seat ? '（' + s.seat + '）' : ''}`;
     }).join('\n');
     return {
       '日期': t.date, '星期': weekdayOf(t.date), '高管': e.name || '', '职务': e.title || '',
