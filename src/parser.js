@@ -200,8 +200,83 @@ function parse(text) {
   return segs;
 }
 
+// 手写行程快路径：识别秘书手敲/聊天粘贴的逗号分隔字段格式，例如
+//   "王一伟，12月16日，23:05-01:30(+)，白云T3-港口T2"
+// 特征：字段用逗号分隔；时间范围用 - 连接；到达跨天用 (+)/(+1)/次日；地点对用 -/→/到 连接，无"前往"字样。
+// 命中后直接返回约车段；不命中返回 null，交回 parseCar 原逻辑，避免影响既有约车文本解析。
+function parseHandwritten(text, execName) {
+  const flat = String(text || '').trim();
+  if (!flat) return null;
+  const fields = flat.split(/[，,；;]+/).map(s => s.trim()).filter(Boolean);
+  let date = '', depTime = '', arrTime = '', nextDay = false, from = '', to = '';
+
+  for (const f of fields) {
+    // 日期字段（12月16日 / 2026-12-16 / 明天 / 周三）
+    if (!date) {
+      const dm = f.match(/\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}月\d{1,2}日?/);
+      if (dm) date = U.normalizeDate(dm[0]);
+      else if (/(今天|明天|后天|周[一二三四五六日天])/.test(f)) date = resolveWeekday(f);
+    }
+    // 时间范围字段：23:05-01:30(+) / 23:05至01:30 / 23:05~01:30
+    // 注意：不 continue——时间可能与地点同处一个字段（无逗号分隔时），需继续往下提取地点
+    const tr = f.match(/(\d{1,2})[:：](\d{2})\s*[-~—–至到]\s*(\d{1,2})[:：](\d{2})([^，,；;]*)/);
+    if (tr && !depTime) {
+      depTime = U.normalizeTime(tr[1] + ':' + tr[2]);
+      arrTime = U.normalizeTime(tr[3] + ':' + tr[4]);
+      if (/\(\s*\+\s*\d?\s*\)|\+\s*1|次日|隔天/.test(tr[5] || '')) nextDay = true;
+    } else if (!depTime) {
+      // 单一时间字段
+      const tm = f.match(/(\d{1,2})[:：](\d{2})/);
+      if (tm) depTime = U.normalizeTime(tm[1] + ':' + tm[2]);
+    }
+    // 地点对字段：白云T3-港口T2 / 白云T3→港口T2 / 白云T3到港口T2
+    if (!from) {
+      let body = f.replace(/\d{4}[-/]\d{1,2}[-/]\d{1,2}/g, '')
+        .replace(/\d{1,2}月\d{1,2}日?/g, '')
+        // 整段时间范围（含 +1/次日 跨天标记）整体剔除
+        .replace(/\d{1,2}[:：]\d{2}\s*[-~—–至到]\s*\d{1,2}[:：]\d{2}\s*[\(\)（）+\d次日隔天\s]*/g, ' ')
+        .replace(/\d{1,2}[:：]\d{2}/g, ' ')
+        .replace(/[\(\)（）]/g, ' ')
+        .replace(/\+\s*\d*/g, ' ');
+      if (execName) body = body.split(execName).join('');
+      // 去掉可能残留的称呼前缀（李总/王工/张秘书等）
+      body = body.replace(/[\u4e00-\u9fa5]{1,3}(总|工|经理|秘书|董|主任|部长|处|科)/g, '');
+      body = body.replace(/^[从由，,。.、\s\-—–]+/, '').trim();
+      // 方向词优先；否则用 -/→/至/到 分隔
+      let pair = null;
+      const dirWord = body.match(/^(.{1,14}?)(?:出发前往|出发去|前往|去往|出发|去|到|至)(.{1,14}?)$/);
+      if (dirWord) pair = [dirWord[1], dirWord[2]];
+      else {
+        const dash = body.match(/^(.{1,14}?)\s*[-—–→~]\s*(.{1,14}?)$/);
+        if (dash) pair = [dash[1], dash[2]];
+      }
+      if (pair) {
+        const a = pair[0].replace(/^[从由，,。.、\s]+/, '').replace(/[，,。.、\s]+$/, '').trim();
+        const b = pair[1].replace(/^[从由，,。.、\s]+/, '').replace(/[，,。.、\s]+$/, '').trim();
+        // 两边都得像是地点（含航站楼/机场/站/码头/港口/酒店/路/区，或 2-10 字中文）
+        const placeLike = s => /T\d|机场|站$|码头|港口|酒店|宾馆|路|区$|大厦|广场|中心/.test(s) || /^[\u4e00-\u9fa5]{2,10}$/.test(s);
+        if (a && b && placeLike(a) && placeLike(b) && a !== b) { from = a; to = b; }
+      }
+    }
+  }
+
+  if (!from || !to || !depTime) return null;
+  const dispArr = arrTime ? (nextDay ? arrTime + '(+1)' : arrTime) : '';
+  return {
+    seg: {
+      date: date || '', weekday: date ? U.weekdayOf(date) : '', type: 'car',
+      flightNo: '', trainNo: '',
+      depCity: from, depStation: '', depTime: depTime,
+      arrCity: to, arrStation: '', arrTime: dispArr, seat: ''
+    },
+    hint: { needCar: true, carType: '临时', carFrom: from, carDest: to, carTime: depTime }
+  };
+}
+
 // 纯约车兜底：识别"日期 + 姓名 + 时间 + 出发地前往目的地"这类无航班/车次的临时用车
 function parseCar(text, execName) {
+  const hw = parseHandwritten(text, execName);
+  if (hw) return hw;
   const flat = (text || '').replace(/\s/g, '');
   if (!flat) return null;
   let dm = flat.match(/\d{4}[-/]\d{1,2}[-/]\d{1,2}/) || flat.match(/(\d{1,2})月(\d{1,2})日?/);
