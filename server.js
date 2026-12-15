@@ -11,6 +11,52 @@ const remind = require('./src/remind');
 
 const app = express();
 app.use(express.json({ limit: '12mb' }));  // 图片 base64 上传需要较大上限
+
+// ---------- 应用层自动补发保险（自愈）----------
+// 背景：GitHub Actions 免费定时器偶尔延迟/漏触发，Railway Free 休眠也可能让定时请求扑空，
+//       导致当天提醒漏发（12-15 晨间提醒即因此未发出）。
+// 机制：只要有人打开网页/调用接口（秘书早上打开应用办公），服务端就惰性检查当天晨间/截止
+//       提醒是否已在有效时段内成功推送；若未成功且有待约车行程，立即补发一次。
+//       不依赖外部定时器准时，也不要求管理员手动点「立即提醒」。
+// 安全：①只在 morning/deadline 各自有效时段内动作（凌晨绝不补发）；
+//       ②当天该时段已有成功执行记录(hookOk=true，含"确认无待约车")则跳过，绝不重复打扰；
+//       ③内存节流每 30 分钟最多检查一次；④异步执行，不阻塞页面响应。
+// 局限：若全天无人打开网页则无从触发——故仍建议配合外部定时任务作双保险。
+let _lastAutoCheckAt = 0;
+const AUTO_CHECK_INTERVAL = 30 * 60 * 1000;
+function bjHour() {
+  return new Date(Date.now() + (8 * 60 + new Date().getTimezoneOffset()) * 60000).getHours();
+}
+function autoHealRemind() {
+  try {
+    const now = Date.now();
+    if (now - _lastAutoCheckAt < AUTO_CHECK_INTERVAL) return;
+    _lastAutoCheckAt = now;
+    const hour = String(bjHour()).padStart(2, '0');
+    const modes = [];
+    if (remind.modeAllowedHour('morning', hour)) modes.push('morning');
+    if (remind.modeAllowedHour('deadline', hour)) modes.push('deadline');
+    if (!modes.length) return;
+    const d = DB.load();
+    const day = todayStr();
+    for (const mode of modes) {
+      const logId = `${day}|${mode}`;
+      const idx = d.remindLogs.findIndex(l => l.id === logId);
+      const prev = idx >= 0 ? d.remindLogs[idx] : null;
+      if (prev && prev.hookOk) continue; // 今天该时段已成功执行过（含"确认无待约车"），不重复打扰
+      // 有失败占坑则先移除，避免 run 内部去重把补发拦下；run 成功后会重新占坑写入 hookOk
+      if (prev) { d.remindLogs.splice(idx, 1); DB.save(); }
+      // 不传 force：成功后正常占坑，后续访问不再重复补发
+      remind.run(mode, false).catch(e => console.error('[autoheal]', e.message));
+    }
+  } catch (e) { console.error('[autoheal] error:', e.message); }
+}
+app.use((req, res, next) => {
+  const p = req.path || '';
+  if (p === '/' || p.startsWith('/api/') || /\.html?$/.test(p)) autoHealRemind();
+  next();
+});
+
 // 静态资源禁用强缓存：避免微信/手机浏览器缓存旧版页面与脚本，导致修复上线后用户仍看到旧界面
 app.use(express.static(path.join(__dirname, 'public'), {
   setHeaders: (res) => { res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate'); res.setHeader('Pragma', 'no-cache'); res.setHeader('Expires', '0'); }
